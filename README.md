@@ -13,10 +13,10 @@
   地图数据 © OpenStreetMap contributors，底图 © CARTO）
 - **标注**：CARTO 标注（可开关叠加）
 - **地址搜索**：OpenStreetMap Nominatim + Photon（遵守其使用政策，带应用标识）
-- **下载**：GitHub Release
-  [v1.7-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public)
-  中的 `android-mock-location-1.7-public.apk`（debug 签名，
-  SHA256 见同 Release 的 `.sha256` 附件，下载后请核对校验和）
+- **下载**：仓库 [`releases/`](releases/) 目录中的
+  `android-mock-location-1.7-public.apk.b64`（APK 的 Base64 文本，
+  解码与 SHA256 校验方法见 [`releases/README.md`](releases/README.md)；
+  minify 构建、debug 签名，可直接安装）
 - **使用方法**：安装后开启开发者选项（设置 → 关于手机 → 连点版本号 7 次），
   在开发者选项「选择模拟位置应用」中选本应用，授予定位权限，
   地图选点或搜索地址后点「开始模拟」，点「停止」恢复真实定位
@@ -25,9 +25,7 @@
 
 仓库代码分两个版本（product flavor）构建，共享全部功能代码，
 仅图层/搜索源/密钥不同：`personal` 为作者自用版（自备密钥，
-不发布 APK），`publicEdition` 为上述公开版。公开版由
-`.github/workflows/public-apk.yml` 在 GitHub Actions 上自动构建并发布，
-构建过程不接触任何密钥。
+不发布 APK），`publicEdition` 为上述公开版，构建过程不接触任何密钥。
 
 ## 功能（自用版）
 
@@ -85,7 +83,7 @@ provider，并用 `setTestProviderLocation()` 注入模拟坐标；
 - 包名：`com.tomyang.mocklocation`
 
 用 Android Studio 打开本项目，等待 Gradle 同步完成后即可运行到手机。
-构建公开版无需任何密钥：`gradle :app:assemblePublicEditionDebug`。
+构建公开版无需任何密钥：`gradle :app:assemblePublicEditionRelease`。
 构建自用版前把 `app/src/main/java/com/tomyang/mocklocation/LocalKeys.kt.example`
 复制为 `app/src/personal/java/com/tomyang/mocklocation/LocalKeys.kt`
 并填入自己的密钥（该文件已被 gitignore，不要提交），然后
