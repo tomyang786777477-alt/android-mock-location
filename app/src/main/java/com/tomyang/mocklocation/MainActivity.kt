@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -61,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +73,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -126,23 +131,39 @@ private fun MockLocationScreen() {
     val scope = rememberCoroutineScope()
     val isRunning by MockLocationState.isRunning.collectAsState()
     val status by MockLocationState.status.collectAsState()
+    val injected by MockLocationState.injected.collectAsState()
+    val diagnostics by MockLocationState.diagnostics.collectAsState()
+
+    // Local-only service keys. Defaults come from the git-ignored
+    // LocalKeys.kt; user edits persist in SharedPreferences. Keys are
+    // never committed to the repository.
+    val prefs = remember {
+        context.getSharedPreferences(
+            MockLocationService.PREFS_NAME, android.content.Context.MODE_PRIVATE
+        )
+    }
 
     // Canonical selected point is WGS-84 (what gets injected). The map
     // may display GCJ-02 (Gaode base) or WGS-84 (satellite base);
-    // conversions happen at the map boundary.
-    var wgsLatitude by remember { mutableStateOf(39.907359) }
-    var wgsLongitude by remember { mutableStateOf(116.391263) }
+    // conversions happen at the map boundary. The selection is
+    // persisted and saveable so rotation / activity recreation does
+    // not reset it to the Beijing default.
+    var wgsLatitude by rememberSaveable {
+        mutableStateOf(
+            prefs.getString(MockLocationService.KEY_SELECTED_LATITUDE, null)
+                ?.toDoubleOrNull() ?: 39.907359
+        )
+    }
+    var wgsLongitude by rememberSaveable {
+        mutableStateOf(
+            prefs.getString(MockLocationService.KEY_SELECTED_LONGITUDE, null)
+                ?.toDoubleOrNull() ?: 116.391263
+        )
+    }
     val gcj = CoordinateTransform.wgs84ToGcj02(wgsLatitude, wgsLongitude)
 
-    var latitudeText by remember { mutableStateOf(fmt(wgsLatitude)) }
-    var longitudeText by remember { mutableStateOf(fmt(wgsLongitude)) }
-
-    // Local-only service keys. Defaults come from the git-ignored
-    // a git-ignored LocalKeys.kt; user edits persist in
-    // SharedPreferences. Keys are never committed to the repository.
-    val prefs = remember {
-        context.getSharedPreferences("map_keys", android.content.Context.MODE_PRIVATE)
-    }
+    var latitudeText by rememberSaveable { mutableStateOf(fmt(wgsLatitude)) }
+    var longitudeText by rememberSaveable { mutableStateOf(fmt(wgsLongitude)) }
     // JL1 keys are built in from the git-ignored LocalKeys.kt and are
     // not shown or editable in the UI.
     val jl1MkText = LocalKeys.JL1_MK
@@ -198,6 +219,11 @@ private fun MockLocationScreen() {
     var searchMessage by remember { mutableStateOf<String?>(null) }
 
     var webView by remember { mutableStateOf<WebView?>(null) }
+    // Centre callbacks are ignored until the first applyMapConfig has
+    // set keys/layers/initial centre (see markReady in map.html).
+    var mapReady by remember { mutableStateOf(false) }
+    var firstMapConfig by remember { mutableStateOf(true) }
+    var autoUpdateJob by remember { mutableStateOf<Job?>(null) }
     var mapTileError by remember { mutableStateOf<String?>(null) }
     var mapStatus by remember { mutableStateOf<String?>(null) }
 
@@ -214,18 +240,24 @@ private fun MockLocationScreen() {
     fun applyMapConfig(moveToSelection: Boolean = true) {
         mapTileError = null
         val (lat, lng) = displayCoords()
+        // First config zooms to the selection; later layer switches
+        // pass zoom 0 = keep the user's current zoom.
+        val zoom = if (firstMapConfig) 15 else 0
+        firstMapConfig = false
         webView?.evaluateJavascript(
             "window.setKeys && setKeys(${jsString(jl1MkText)}, ${jsString(jl1TkText)}, " +
                 "${jsString(tiandituTkText)}, ${jsString(tiandituTkBackup)});" +
                 "window.setBaseLayer && setBaseLayer(${jsString(baseLayer)});" +
                 "window.setLabelLayer && setLabelLayer(${jsString(effectiveLabelLayer())});" +
-                if (moveToSelection) {
-                    "window.setMapCenter && setMapCenter($lat, $lng, 15);"
+                (if (moveToSelection) {
+                    "window.setMapCenter && setMapCenter($lat, $lng, $zoom);"
                 } else {
                     ""
-                },
+                }) +
+                "window.markReady && markReady();",
             null
         )
+        mapReady = true
     }
 
     fun moveMapToSelection() {
@@ -236,7 +268,52 @@ private fun MockLocationScreen() {
         )
     }
 
+    fun persistSelection() {
+        prefs.edit()
+            .putString(MockLocationService.KEY_SELECTED_LATITUDE, wgsLatitude.toString())
+            .putString(MockLocationService.KEY_SELECTED_LONGITUDE, wgsLongitude.toString())
+            .apply()
+    }
+
+    fun startService(latitude: Double, longitude: Double) {
+        try {
+            ContextCompat.startForegroundService(
+                context,
+                MockLocationService.startIntent(context, latitude, longitude)
+            )
+        } catch (e: Exception) {
+            // e.g. ForegroundServiceStartNotAllowedException or a
+            // permission revoked after the UI check.
+            errorText = "启动失败：${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    /**
+     * While running, a changed selection is pushed automatically
+     * (debounced) so the injected point never silently lags the
+     * crosshair. No-op when the selection matches what is injected
+     * (e.g. the centre callback after a layer switch).
+     */
+    fun scheduleAutoUpdate() {
+        if (!MockLocationState.isRunning.value) return
+        val current = MockLocationState.injected.value
+        if (current != null &&
+            kotlin.math.abs(current.first - wgsLatitude) < 1e-7 &&
+            kotlin.math.abs(current.second - wgsLongitude) < 1e-7
+        ) {
+            return
+        }
+        autoUpdateJob?.cancel()
+        val lat = wgsLatitude
+        val lng = wgsLongitude
+        autoUpdateJob = scope.launch {
+            delay(600)
+            if (MockLocationState.isRunning.value) startService(lat, lng)
+        }
+    }
+
     fun selectFromMap(latitude: Double, longitude: Double, datum: String) {
+        if (!mapReady) return
         val converted = if (datum == "GCJ02") {
             CoordinateTransform.gcj02ToWgs84(latitude, longitude)
         } else {
@@ -246,6 +323,8 @@ private fun MockLocationScreen() {
         wgsLongitude = converted.longitude
         latitudeText = fmt(converted.latitude)
         longitudeText = fmt(converted.longitude)
+        persistSelection()
+        scheduleAutoUpdate()
     }
 
     fun selectWgs(latitude: Double, longitude: Double, moveMap: Boolean) {
@@ -253,28 +332,44 @@ private fun MockLocationScreen() {
         wgsLongitude = longitude
         latitudeText = fmt(latitude)
         longitudeText = fmt(longitude)
+        persistSelection()
         if (moveMap) moveMapToSelection()
-    }
-
-    fun startService(latitude: Double, longitude: Double) {
-        ContextCompat.startForegroundService(
-            context,
-            MockLocationService.startIntent(context, latitude, longitude)
-        )
+        scheduleAutoUpdate()
     }
 
     fun tryStart() {
-        val latitude = latitudeText.toDoubleOrNull()
-        val longitude = longitudeText.toDoubleOrNull()
-        when {
-            latitude == null || latitude !in -90.0..90.0 ->
-                errorText = "纬度无效，请输入 -90 到 90 之间的数字"
-            longitude == null || longitude !in -180.0..180.0 ->
-                errorText = "经度无效，请输入 -180 到 180 之间的数字"
-            else -> {
-                errorText = null
-                startService(latitude, longitude)
-            }
+        // The map selection is authoritative. Manual text that has not
+        // been applied to the map must not be injected silently.
+        val textLat = latitudeText.toDoubleOrNull()
+        val textLng = longitudeText.toDoubleOrNull()
+        val textDiffers = textLat == null || textLng == null ||
+            kotlin.math.abs(textLat - wgsLatitude) > 2e-6 ||
+            kotlin.math.abs(textLng - wgsLongitude) > 2e-6
+        if (textDiffers) {
+            errorText = "手动经纬度尚未应用到地图，请先在设置中点「在地图上显示」，" +
+                "或滑动地图选点后再开始"
+            return
+        }
+        errorText = null
+        startService(wgsLatitude, wgsLongitude)
+    }
+
+    // Notification permission is requested independently and never
+    // blocks starting: without it the service still runs, only the
+    // notification (with its stop button) is hidden.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* result only affects notification visibility */ }
+
+    fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(
+                Manifest.permission.POST_NOTIFICATIONS
+            )
         }
     }
 
@@ -284,6 +379,7 @@ private fun MockLocationScreen() {
         val locationGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (pendingStart && locationGranted) {
+            requestNotificationPermissionIfNeeded()
             tryStart()
         } else if (pendingStart) {
             errorText = "需要定位权限才能模拟位置，请在系统设置中授予"
@@ -292,22 +388,35 @@ private fun MockLocationScreen() {
     }
 
     fun onStartClicked() {
-        val hasLocationPermission = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+        val locationManager =
+            context.getSystemService(android.content.Context.LOCATION_SERVICE)
+                as? LocationManager
+        if (locationManager != null &&
+            !LocationManagerCompat.isLocationEnabled(locationManager)
+        ) {
+            errorText = "系统定位总开关已关闭，请先打开定位再开始模拟"
+            return
+        }
+        // Coarse location already satisfies the location foreground
+        // service; do not re-request fine on every start.
+        val hasLocationPermission = listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ).any {
+            ContextCompat.checkSelfPermission(context, it) ==
+                PackageManager.PERMISSION_GRANTED
+        }
         if (hasLocationPermission) {
+            requestNotificationPermissionIfNeeded()
             tryStart()
         } else {
             pendingStart = true
-            val permissions = mutableListOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
             )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            permissionLauncher.launch(permissions.toTypedArray())
         }
     }
 
@@ -875,9 +984,13 @@ private fun MockLocationScreen() {
                     ) { Text("打开开发者选项") }
                     Text(
                         "使用前请先在「开发者选项」中把本应用选为「模拟位置应用」。" +
+                            "小米/HyperOS 还建议：设置→应用设置→本应用→省电策略选「无限制」、" +
+                            "打开「自启动」，并在最近任务中锁定本应用，避免后台被杀导致推送中断。" +
                             "高德兜底底图为免 key 瓦片（GCJ-02），可能随时失效；" +
-                            "地址搜索使用免 key 公共服务，可能不稳定。部分 App 会检测模拟定位，" +
-                            "无法保证全部生效。本应用仅供开发测试使用。",
+                            "地址搜索使用免 key 公共服务，可能不稳定。部分 App 使用自有定位 SDK" +
+                            "（Wi-Fi/基站网络定位）或检测模拟定位，无法保证全部生效；" +
+                            "底部「自检」回读与注入一致且 mock=是，说明系统注入正常。" +
+                            "本应用仅供开发测试使用。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -931,6 +1044,31 @@ private fun MockLocationScreen() {
                         "（GCJ-02 ${fmt(gcj.latitude)}, ${fmt(gcj.longitude)}）",
                     style = MaterialTheme.typography.bodyMedium
                 )
+                if (isRunning) {
+                    val current = injected
+                    Text(
+                        text = if (current == null) {
+                            "已注入：—"
+                        } else if (
+                            kotlin.math.abs(current.first - wgsLatitude) > 1e-7 ||
+                            kotlin.math.abs(current.second - wgsLongitude) > 1e-7
+                        ) {
+                            "已注入 ${fmt(current.first)}, ${fmt(current.second)}" +
+                                "（选点已变更，正在自动更新…）"
+                        } else {
+                            "已注入 ${fmt(current.first)}, ${fmt(current.second)}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                diagnostics?.let { diag ->
+                    Text(
+                        diag,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 mapStatus?.let {
                     Text(
                         it,
@@ -980,7 +1118,15 @@ private fun MockLocationScreen() {
                     }
                     OutlinedButton(
                         onClick = {
-                            context.startService(MockLocationService.stopIntent(context))
+                            autoUpdateJob?.cancel()
+                            try {
+                                context.startService(
+                                    MockLocationService.stopIntent(context)
+                                )
+                            } catch (e: Exception) {
+                                errorText =
+                                    "停止失败：${e.message ?: e.javaClass.simpleName}"
+                            }
                         },
                         enabled = isRunning,
                         shape = RoundedCornerShape(16.dp),

@@ -79,6 +79,12 @@
   var currentDatum = 'WGS84';
   var currentBase = 'none';
   var currentLabel = 'none';
+  // Ready handshake: centre callbacks are ignored until the app has
+  // sent keys + chosen base layer + initial centre and called
+  // markReady(). Before that, currentDatum may not match the centre
+  // being reported (v1.5 reported a GCJ-02 centre as WGS-84, shifting
+  // the initial selection by ~555 m depending on callback timing).
+  var mapReady = false;
 
   var map = L.map('map', {
     zoomControl: false,
@@ -89,7 +95,7 @@
     minZoom: 3,
     maxZoom: 18,
     zoomSnap: 0.5
-  }).setView([39.90876, 116.39750], 13);
+  }).setView([39.907359, 116.391263], 13); // WGS-84 default centre
   L.control.zoom({ position: 'topright' }).addTo(map);
 
   function jl1Layer() {
@@ -209,6 +215,7 @@
   window.addEventListener('resize', refreshSizeSoon);
 
   function reportCenter() {
+    if (!mapReady) return;
     var c = map.getCenter();
     bridgeCall('onMapCenterChanged', c.lat, c.lng, currentDatum);
   }
@@ -246,12 +253,24 @@
   };
   window.setMapCenter = function (lat, lng, zoom) {
     map.invalidateSize();
-    map.setView([lat, lng], zoom || Math.max(map.getZoom(), 15));
+    if (zoom && zoom > 0) {
+      map.setView([lat, lng], zoom);
+    } else {
+      // zoom <= 0: keep the current zoom (switching base layers must
+      // not snap back to a fixed level).
+      map.panTo([lat, lng]);
+    }
     refreshSizeSoon();
+  };
+  // Called by the app after keys/layers/initial centre are applied.
+  window.markReady = function () {
+    mapReady = true;
+    reportCenter();
   };
 
   refreshSizeSoon();
-  reportCenter();
+  // No reportCenter() here: the app drives the initial centre and
+  // then calls markReady().
 </script>
 </body>
 </html>
