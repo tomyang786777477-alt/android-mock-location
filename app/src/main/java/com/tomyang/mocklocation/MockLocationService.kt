@@ -55,14 +55,29 @@ class MockLocationService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            else -> {
-                latitude = intent?.getDoubleExtra(EXTRA_LATITUDE, 0.0) ?: 0.0
-                longitude = intent?.getDoubleExtra(EXTRA_LONGITUDE, 0.0) ?: 0.0
+            ACTION_START -> {
+                val lat = intent?.getDoubleExtra(EXTRA_LATITUDE, Double.NaN) ?: Double.NaN
+                val lng = intent?.getDoubleExtra(EXTRA_LONGITUDE, Double.NaN) ?: Double.NaN
+                if (!lat.isFinite() || !lng.isFinite() ||
+                    lat !in -90.0..90.0 || lng !in -180.0..180.0
+                ) {
+                    MockLocationState.update(running = false, message = "启动失败：坐标无效")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                latitude = lat
+                longitude = lng
                 startForegroundWithNotification()
                 startMocking()
             }
+            else -> {
+                // Unknown action or system restart with null intent:
+                // never inject default coordinates.
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

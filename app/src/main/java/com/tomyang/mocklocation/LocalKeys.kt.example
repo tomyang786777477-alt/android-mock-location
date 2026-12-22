@@ -1,0 +1,11 @@
+package com.tomyang.mocklocation
+
+/**
+ * Copy this file to LocalKeys.kt (same folder) and fill in your own
+ * keys, or leave them empty and fill keys in the app settings.
+ * LocalKeys.kt is git-ignored and must never be committed.
+ */
+object LocalKeys {
+    const val JL1_MK = ""
+    const val JL1_TK = ""
+}
