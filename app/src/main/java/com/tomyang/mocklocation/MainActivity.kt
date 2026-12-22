@@ -24,23 +24,33 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -101,7 +111,7 @@ private class MapBridge(
 
 private fun fmt(value: Double): String = String.format(Locale.US, "%.6f", value)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MockLocationScreen() {
     val context = LocalContext.current
@@ -125,14 +135,15 @@ private fun MockLocationScreen() {
     val prefs = remember {
         context.getSharedPreferences("map_keys", android.content.Context.MODE_PRIVATE)
     }
-    var jl1MkText by remember {
-        mutableStateOf(prefs.getString("jl1_mk", null) ?: LocalKeys.JL1_MK)
-    }
-    var jl1TkText by remember {
-        mutableStateOf(prefs.getString("jl1_tk", null) ?: LocalKeys.JL1_TK)
-    }
+    // JL1 keys are built in from the git-ignored LocalKeys.kt and are
+    // not shown or editable in the UI.
+    val jl1MkText = LocalKeys.JL1_MK
+    val jl1TkText = LocalKeys.JL1_TK
     var tiandituTkText by remember {
         mutableStateOf(prefs.getString("tianditu_tk", "") ?: "")
+    }
+    var gaodeKeyText by remember {
+        mutableStateOf(prefs.getString("gaode_key", "") ?: "")
     }
     var baseLayer by remember {
         mutableStateOf(
@@ -141,6 +152,7 @@ private fun MockLocationScreen() {
     }
     var labelLayer by remember { mutableStateOf("carto") }
     var showSettings by remember { mutableStateOf(false) }
+    var showLayers by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var pendingStart by remember { mutableStateOf(false) }
 
@@ -269,11 +281,11 @@ private fun MockLocationScreen() {
         searchMessage = null
         searchResults = emptyList()
         scope.launch {
-            Geocoder.search(searchText)
+            Geocoder.search(searchText, wgsLatitude, wgsLongitude, tiandituTkText.trim(), gaodeKeyText.trim())
                 .onSuccess { places ->
                     searchResults = places
                     if (places.isEmpty()) {
-                        searchMessage = "没有搜到这个地址，换个关键词试试，或直接滑动地图选点"
+                        searchMessage = "没有搜到这个地址，试试加上城市名（如「成都 春熙路」），或直接滑动地图选点"
                     }
                 }
                 .onFailure {
@@ -284,508 +296,567 @@ private fun MockLocationScreen() {
         }
     }
 
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("模拟定位") }) }
-    ) { innerPadding ->
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Full-screen map base layer.
+        AndroidView(
+            factory = { ctx ->
+                @SuppressLint("SetJavaScriptEnabled")
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.loadsImagesAutomatically = true
+                    settings.blockNetworkImage = false
+                    settings.blockNetworkLoads = false
+                    settings.cacheMode =
+                        android.webkit.WebSettings.LOAD_DEFAULT
+                    settings.setSupportZoom(true)
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = false
+                    webViewClient = object : WebViewClient() {
+                        // Serve bundled assets over a fake https origin
+                        // (like WebViewAssetLoader). Loading the page
+                        // via file:// left tiles blank on the user's
+                        // device; an https origin avoids file-origin
+                        // restrictions on remote tile images.
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?
+                        ): android.webkit.WebResourceResponse? {
+                            val url = request?.url ?: return null
+                            if (url.host != "appassets.androidplatform.net") {
+                                return null
+                            }
+                            val path = url.path?.removePrefix("/assets/")
+                                ?: return null
+                            if (path.contains("..")) return null
+                            val mime = when {
+                                path.endsWith(".html") -> "text/html"
+                                path.endsWith(".js") ->
+                                    "application/javascript"
+                                path.endsWith(".css") -> "text/css"
+                                path.endsWith(".png") -> "image/png"
+                                else -> "application/octet-stream"
+                            }
+                            return try {
+                                android.webkit.WebResourceResponse(
+                                    mime, "utf-8",
+                                    ctx.assets.open(path)
+                                )
+                            } catch (e: Exception) {
+                                null
+                            }
+                        }
+
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?
+                        ): Boolean {
+                            // Only the bundled map page may load in this
+                            // WebView (it holds the JS bridge); block
+                            // any navigation to remote content.
+                            val url = request?.url?.toString() ?: return true
+                            return !url.startsWith(
+                                "https://appassets.androidplatform.net/"
+                            )
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (url != null && url.startsWith(
+                                    "https://appassets.androidplatform.net/"
+                                )
+                            ) {
+                                applyMapConfig()
+                            }
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                            error: android.webkit.WebResourceError?
+                        ) {
+                            // Surface resource failures (tiles etc.)
+                            // instead of a silent blank map.
+                            val host = request?.url?.host ?: return
+                            if (host != "appassets.androidplatform.net") {
+                                post {
+                                    mapStatus =
+                                        "资源加载失败：$host " +
+                                        (error?.description ?: "")
+                                }
+                            }
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                            response: android.webkit.WebResourceResponse?
+                        ) {
+                            val host = request?.url?.host ?: return
+                            if (host != "appassets.androidplatform.net") {
+                                post {
+                                    mapStatus =
+                                        "资源 HTTP " +
+                                        (response?.statusCode ?: 0) +
+                                        "：$host"
+                                }
+                            }
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(
+                            message: android.webkit.ConsoleMessage?
+                        ): Boolean {
+                            val text = message?.message() ?: return true
+                            if (message.messageLevel() ==
+                                android.webkit.ConsoleMessage.MessageLevel.ERROR
+                            ) {
+                                post { mapStatus = "地图脚本错误：$text" }
+                            }
+                            return true
+                        }
+                    }
+                    addJavascriptInterface(
+                        MapBridge(
+                            onCenterChanged = { lat, lng, datum ->
+                                // Bridge callbacks arrive off main thread.
+                                post { selectFromMap(lat, lng, datum) }
+                            },
+                            onTileError = { layer ->
+                                post {
+                                    mapTileError =
+                                        "地图瓦片加载失败（$layer），请检查网络" +
+                                        "或切换底图重试"
+                                }
+                            },
+                            onMapStatus = { status ->
+                                post { mapStatus = status }
+                            }
+                        ),
+                        "AndroidBridge"
+                    )
+                    // Keep map gestures (drag / pinch zoom) from being
+                    // stolen by the surrounding scrolling column.
+                    setOnTouchListener { view, event ->
+                        val disallow =
+                            event.actionMasked !=
+                                android.view.MotionEvent.ACTION_UP &&
+                                event.actionMasked !=
+                                android.view.MotionEvent.ACTION_CANCEL
+                        view.parent?.requestDisallowInterceptTouchEvent(disallow)
+                        false
+                    }
+                    loadUrl(
+                        "https://appassets.androidplatform.net/assets/map.html"
+                    )
+                    webView = this
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        // Crosshair centred on the whole screen = map centre.
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(width = 40.dp, height = 2.dp)
+                .background(Color(0xFFD32F2F))
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(width = 2.dp, height = 40.dp)
+                .background(Color(0xFFD32F2F))
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(10.dp)
+                .background(Color.White, CircleShape)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(6.dp)
+                .background(Color(0xFFD32F2F), CircleShape)
+        )
+
+        // Floating search bar + results.
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(text = "状态：$status", style = MaterialTheme.typography.bodyLarge)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                shadowElevation = 6.dp,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = searchText,
-                    onValueChange = { searchText = it },
-                    label = { Text("搜索地址 / 地名") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSearchClicked() }),
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = { onSearchClicked() },
-                    enabled = !searching,
-                    modifier = Modifier.padding(top = 8.dp)
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("搜索")
-                }
-            }
-            if (searching) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CircularProgressIndicator()
-                    Text("正在搜索…", modifier = Modifier.padding(top = 12.dp))
+                    TextField(
+                        value = searchText,
+                        onValueChange = { searchText = it },
+                        placeholder = { Text("搜索地址 / 地名") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearchClicked() }),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (searching) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                    }
+                    Button(
+                        onClick = { onSearchClicked() },
+                        enabled = !searching,
+                        shape = RoundedCornerShape(20.dp)
+                    ) { Text("搜索") }
                 }
             }
             searchMessage?.let { message ->
-                Text(
-                    text = message,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-            searchResults.forEach { place ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            // Search results are WGS-84; the map shows GCJ-02.
-                            selectWgs(place.latitude, place.longitude, moveMap = true)
-                            searchResults = emptyList()
-                            searchMessage = null
-                        }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    shadowElevation = 4.dp,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(place.name, style = MaterialTheme.typography.bodyLarge)
-                        if (place.detail.isNotBlank()) {
-                            Text(place.detail, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = message,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+            if (searchResults.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    shadowElevation = 6.dp,
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        searchResults.forEach { place ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectWgs(place.latitude, place.longitude, moveMap = true)
+                                        searchResults = emptyList()
+                                        searchMessage = null
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Text(place.name, style = MaterialTheme.typography.bodyLarge)
+                                if (place.detail.isNotBlank()) {
+                                    Text(
+                                        place.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "jl1" to "吉林一号卫星(WGS)",
-                    "gaode" to "高德矢量(GCJ)",
-                    "gaode_sat" to "高德卫星(GCJ)"
-                ).forEach { (id, label) ->
-                    val enabled = when (id) {
-                        "jl1" -> jl1MkText.isNotBlank() && jl1TkText.isNotBlank()
-                        else -> true
-                    }
-                    if (baseLayer == id) {
-                        Button(
-                            onClick = {},
-                            enabled = enabled,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(label) }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                baseLayer = id
-                                applyMapConfig()
-                            },
-                            enabled = enabled,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(label) }
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "tianditu" to "天地图影像(WGS,需tk)",
-                    "tianditu_vec" to "天地图矢量(WGS,需tk)"
-                ).forEach { (id, label) ->
-                    val enabled = tiandituTkText.isNotBlank()
-                    if (baseLayer == id) {
-                        Button(
-                            onClick = {},
-                            enabled = enabled,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(label) }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                baseLayer = id
-                                applyMapConfig()
-                            },
-                            enabled = enabled,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(label) }
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "carto" to "标注:CARTO",
-                    "gaode" to "标注:高德(偏移)",
-                    "tianditu" to "标注:天地图",
-                    "none" to "无标注"
-                ).forEach { (id, label) ->
-                    val enabled = id != "tianditu" || tiandituTkText.isNotBlank()
-                    if (labelLayer == id) {
-                        Button(
-                            onClick = {},
-                            enabled = enabled,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(label) }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                labelLayer = id
-                                applyMapConfig(moveToSelection = false)
-                            },
-                            enabled = enabled,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(label) }
-                    }
-                }
-            }
-            OutlinedButton(
-                onClick = { showSettings = !showSettings },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (showSettings) "收起地图密钥设置" else "地图密钥设置（吉林一号 / 天地图）")
-            }
-            if (showSettings) {
-                OutlinedTextField(
-                    value = jl1MkText,
-                    onValueChange = { jl1MkText = it },
-                    label = { Text("吉林一号 mk") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = jl1TkText,
-                    onValueChange = { jl1TkText = it },
-                    label = { Text("吉林一号 tk") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = tiandituTkText,
-                    onValueChange = { tiandituTkText = it },
-                    label = { Text("天地图 tk（可选，填了可用天地图影像+注记）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = {
-                        prefs.edit()
-                            .putString("jl1_mk", jl1MkText.trim())
-                            .putString("jl1_tk", jl1TkText.trim())
-                            .putString("tianditu_tk", tiandituTkText.trim())
-                            .apply()
-                        jl1MkText = jl1MkText.trim()
-                        jl1TkText = jl1TkText.trim()
-                        tiandituTkText = tiandituTkText.trim()
-                        applyMapConfig()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("保存密钥并刷新地图")
-                }
-                Text(
-                    text = "密钥保存在本机，请求瓦片时会发送给对应地图服务商。卫星影像为 WGS-84 坐标；" +
-                        "高德标注为 GCJ-02，叠加在卫星图上会偏移几百米，" +
-                        "CARTO 标注与影像对齐但中文注记较少，天地图注记需填 tk。",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            Text(
-                text = "滑动地图或点击地图选点，红色准星处即为目标位置",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Box(
+        // Layer / settings entry buttons on the right edge.
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SmallFloatingActionButton(
+                onClick = { showLayers = !showLayers; showSettings = false },
+                shape = RoundedCornerShape(14.dp)
+            ) { Text("图层") }
+            SmallFloatingActionButton(
+                onClick = { showSettings = !showSettings; showLayers = false },
+                shape = RoundedCornerShape(14.dp)
+            ) { Text("设置") }
+        }
+
+        // Layer panel.
+        if (showLayers) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(380.dp)
+                    .padding(start = 12.dp, end = 12.dp, bottom = 190.dp)
             ) {
-            AndroidView(
-                factory = { ctx ->
-                    @SuppressLint("SetJavaScriptEnabled")
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.loadsImagesAutomatically = true
-                        settings.blockNetworkImage = false
-                        settings.blockNetworkLoads = false
-                        settings.cacheMode =
-                            android.webkit.WebSettings.LOAD_DEFAULT
-                        settings.setSupportZoom(true)
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = false
-                        webViewClient = object : WebViewClient() {
-                            // Serve bundled assets over a fake https origin
-                            // (like WebViewAssetLoader). Loading the page
-                            // via file:// left tiles blank on the user's
-                            // device; an https origin avoids file-origin
-                            // restrictions on remote tile images.
-                            override fun shouldInterceptRequest(
-                                view: WebView?,
-                                request: android.webkit.WebResourceRequest?
-                            ): android.webkit.WebResourceResponse? {
-                                val url = request?.url ?: return null
-                                if (url.host != "appassets.androidplatform.net") {
-                                    return null
-                                }
-                                val path = url.path?.removePrefix("/assets/")
-                                    ?: return null
-                                if (path.contains("..")) return null
-                                val mime = when {
-                                    path.endsWith(".html") -> "text/html"
-                                    path.endsWith(".js") ->
-                                        "application/javascript"
-                                    path.endsWith(".css") -> "text/css"
-                                    path.endsWith(".png") -> "image/png"
-                                    else -> "application/octet-stream"
-                                }
-                                return try {
-                                    android.webkit.WebResourceResponse(
-                                        mime, "utf-8",
-                                        ctx.assets.open(path)
-                                    )
-                                } catch (e: Exception) {
-                                    null
-                                }
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("底图", style = MaterialTheme.typography.titleMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "jl1" to "吉林一号卫星",
+                            "gaode" to "高德矢量",
+                            "gaode_sat" to "高德卫星",
+                            "tianditu" to "天地图影像",
+                            "tianditu_vec" to "天地图矢量"
+                        ).forEach { (id, label) ->
+                            val enabled = when (id) {
+                                "jl1" -> jl1MkText.isNotBlank() && jl1TkText.isNotBlank()
+                                "tianditu", "tianditu_vec" -> tiandituTkText.isNotBlank()
+                                else -> true
                             }
-
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: android.webkit.WebResourceRequest?
-                            ): Boolean {
-                                // Only the bundled map page may load in this
-                                // WebView (it holds the JS bridge); block
-                                // any navigation to remote content.
-                                val url = request?.url?.toString() ?: return true
-                                return !url.startsWith(
-                                    "https://appassets.androidplatform.net/"
-                                )
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                if (url != null && url.startsWith(
-                                        "https://appassets.androidplatform.net/"
-                                    )
-                                ) {
-                                    applyMapConfig()
-                                }
-                            }
-
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: android.webkit.WebResourceRequest?,
-                                error: android.webkit.WebResourceError?
-                            ) {
-                                // Surface resource failures (tiles etc.)
-                                // instead of a silent blank map.
-                                val host = request?.url?.host ?: return
-                                if (host != "appassets.androidplatform.net") {
-                                    post {
-                                        mapStatus =
-                                            "资源加载失败：$host " +
-                                            (error?.description ?: "")
-                                    }
-                                }
-                            }
-
-                            override fun onReceivedHttpError(
-                                view: WebView?,
-                                request: android.webkit.WebResourceRequest?,
-                                response: android.webkit.WebResourceResponse?
-                            ) {
-                                val host = request?.url?.host ?: return
-                                if (host != "appassets.androidplatform.net") {
-                                    post {
-                                        mapStatus =
-                                            "资源 HTTP " +
-                                            (response?.statusCode ?: 0) +
-                                            "：$host"
-                                    }
-                                }
-                            }
+                            FilterChip(
+                                selected = baseLayer == id,
+                                enabled = enabled,
+                                onClick = { baseLayer = id; applyMapConfig() },
+                                label = { Text(label) }
+                            )
                         }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onConsoleMessage(
-                                message: android.webkit.ConsoleMessage?
-                            ): Boolean {
-                                val text = message?.message() ?: return true
-                                if (message.messageLevel() ==
-                                    android.webkit.ConsoleMessage.MessageLevel.ERROR
-                                ) {
-                                    post { mapStatus = "地图脚本错误：$text" }
-                                }
-                                return true
-                            }
-                        }
-                        addJavascriptInterface(
-                            MapBridge(
-                                onCenterChanged = { lat, lng, datum ->
-                                    // Bridge callbacks arrive off main thread.
-                                    post { selectFromMap(lat, lng, datum) }
-                                },
-                                onTileError = { layer ->
-                                    post {
-                                        mapTileError =
-                                            "地图瓦片加载失败（$layer），请检查网络" +
-                                            "或切换底图重试"
-                                    }
-                                },
-                                onMapStatus = { status ->
-                                    post { mapStatus = status }
-                                }
-                            ),
-                            "AndroidBridge"
-                        )
-                        // Keep map gestures (drag / pinch zoom) from being
-                        // stolen by the surrounding scrolling column.
-                        setOnTouchListener { view, event ->
-                            val disallow =
-                                event.actionMasked !=
-                                    android.view.MotionEvent.ACTION_UP &&
-                                    event.actionMasked !=
-                                    android.view.MotionEvent.ACTION_CANCEL
-                            view.parent?.requestDisallowInterceptTouchEvent(disallow)
-                            false
-                        }
-                        loadUrl(
-                            "https://appassets.androidplatform.net/assets/map.html"
-                        )
-                        webView = this
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-            // Crosshair drawn in Compose, centred on the map box, so it
-            // always marks the map centre regardless of WebView layout.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(width = 36.dp, height = 2.dp)
-                    .background(Color(0xFFD32F2F))
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(width = 2.dp, height = 36.dp)
-                    .background(Color(0xFFD32F2F))
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(8.dp)
-                    .background(Color(0xFFD32F2F), CircleShape)
-            )
+                    Text("标注", style = MaterialTheme.typography.titleMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "carto" to "CARTO（对齐）",
+                            "gaode" to "高德（偏移）",
+                            "tianditu" to "天地图",
+                            "none" to "无标注"
+                        ).forEach { (id, label) ->
+                            FilterChip(
+                                selected = labelLayer == id,
+                                enabled = id != "tianditu" || tiandituTkText.isNotBlank(),
+                                onClick = {
+                                    labelLayer = id
+                                    applyMapConfig(moveToSelection = false)
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Text(
+                        "吉林一号/天地图为 WGS-84，高德为 GCJ-02；切换时选点不漂移。" +
+                            "天地图需在设置里填 tk。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            mapStatus?.let { status ->
-                Text(
-                    text = status,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            mapTileError?.let { message ->
-                Text(
-                    text = message,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                if (baseLayer != "gaode") {
+        }
+
+        // Settings panel: manual coords, optional keys, developer options.
+        if (showSettings) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 560.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("设置", style = MaterialTheme.typography.titleLarge)
+                    OutlinedTextField(
+                        value = latitudeText,
+                        onValueChange = { latitudeText = it },
+                        label = { Text("纬度 Latitude（WGS-84）") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = longitudeText,
+                        onValueChange = { longitudeText = it },
+                        label = { Text("经度 Longitude（WGS-84）") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedButton(
                         onClick = {
-                            baseLayer = "gaode"
+                            val latitude = latitudeText.toDoubleOrNull()
+                            val longitude = longitudeText.toDoubleOrNull()
+                            if (latitude != null && longitude != null &&
+                                latitude in -90.0..90.0 && longitude in -180.0..180.0
+                            ) {
+                                errorText = null
+                                selectWgs(latitude, longitude, moveMap = true)
+                                showSettings = false
+                            } else {
+                                errorText = "经纬度无效，无法在地图上定位"
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("在地图上显示手动输入的经纬度") }
+                    OutlinedTextField(
+                        value = tiandituTkText,
+                        onValueChange = { tiandituTkText = it },
+                        label = { Text("天地图 tk（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = gaodeKeyText,
+                        onValueChange = { gaodeKeyText = it },
+                        label = { Text("高德 Web 服务 key（可选，搜索更强）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            prefs.edit()
+                                .putString("tianditu_tk", tiandituTkText.trim())
+                                .putString("gaode_key", gaodeKeyText.trim())
+                                .apply()
+                            tiandituTkText = tiandituTkText.trim()
+                            gaodeKeyText = gaodeKeyText.trim()
                             applyMapConfig()
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("切换到高德矢量兜底图")
-                    }
+                    ) { Text("保存密钥并刷新地图") }
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("打开开发者选项") }
+                    Text(
+                        "使用前请先在「开发者选项」中把本应用选为「模拟位置应用」。" +
+                            "高德兜底底图为免 key 瓦片（GCJ-02），可能随时失效；" +
+                            "地址搜索使用免 key 公共服务，可能不稳定。部分 App 会检测模拟定位，" +
+                            "无法保证全部生效。本应用仅供开发测试使用。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = { showSettings = false },
+                        modifier = Modifier.align(Alignment.End)
+                    ) { Text("关闭") }
                 }
             }
-            Text(
-                text = "注入坐标（WGS-84，卫星定位）：${fmt(wgsLatitude)}, ${fmt(wgsLongitude)}\n" +
-                    "对应 GCJ-02（高德/国内 App 显示）：${fmt(gcj.latitude)}, ${fmt(gcj.longitude)}\n" +
-                    "当前底图坐标系：" +
-                    if (baseLayer == "gaode" || baseLayer == "gaode_sat") "GCJ-02" else "WGS-84",
-                style = MaterialTheme.typography.bodyMedium
-            )
+        }
 
-            OutlinedTextField(
-                value = latitudeText,
-                onValueChange = { latitudeText = it },
-                label = { Text("纬度 Latitude（WGS-84）") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = longitudeText,
-                onValueChange = { longitudeText = it },
-                label = { Text("经度 Longitude（WGS-84）") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedButton(
-                onClick = {
-                    val latitude = latitudeText.toDoubleOrNull()
-                    val longitude = longitudeText.toDoubleOrNull()
-                    if (latitude != null && longitude != null &&
-                        latitude in -90.0..90.0 && longitude in -180.0..180.0
-                    ) {
-                        errorText = null
-                        selectWgs(latitude, longitude, moveMap = true)
-                    } else {
-                        errorText = "经纬度无效，无法在地图上定位"
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
+        // Bottom card: status, selected point, start/stop.
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("在地图上显示手动输入的经纬度")
-            }
-            errorText?.let { error ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(
+                                if (isRunning) Color(0xFF2E7D32) else Color(0xFF9E9E9E),
+                                CircleShape
+                            )
+                    )
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (baseLayer == "gaode" || baseLayer == "gaode_sat")
+                            "GCJ-02" else "WGS-84",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
-                    text = error,
-                    color = MaterialTheme.colorScheme.error,
+                    text = "选点 ${fmt(wgsLatitude)}, ${fmt(wgsLongitude)}" +
+                        "（GCJ-02 ${fmt(gcj.latitude)}, ${fmt(gcj.longitude)}）",
                     style = MaterialTheme.typography.bodyMedium
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Button(
-                    onClick = { onStartClicked() },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(if (isRunning) "更新位置" else "开始模拟")
-                }
-                OutlinedButton(
-                    onClick = {
-                        context.startService(MockLocationService.stopIntent(context))
-                    },
-                    enabled = isRunning,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("停止")
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            OutlinedButton(
-                onClick = {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                mapStatus?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("打开开发者选项")
+                }
+                mapTileError?.let { message ->
+                    Text(
+                        message,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (baseLayer != "gaode") {
+                        OutlinedButton(
+                            onClick = { baseLayer = "gaode"; applyMapConfig() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("切换到高德矢量兜底图") }
+                    }
+                }
+                errorText?.let { error ->
+                    Text(
+                        error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(
+                        onClick = { onStartClicked() },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                    ) {
+                        Text(
+                            if (isRunning) "更新位置" else "开始模拟",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            context.startService(MockLocationService.stopIntent(context))
+                        },
+                        enabled = isRunning,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                    ) {
+                        Text("停止", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
             }
-            Text(
-                text = "使用前请先在「开发者选项」中把本应用选为「模拟位置应用」。" +
-                    "高德兜底底图为免 key 瓦片（GCJ-02），可能随时失效；" +
-                    "地址搜索使用免 key 公共服务，可能不稳定。部分 App 会检测模拟定位，" +
-                    "无法保证全部生效。本应用仅供开发测试使用。",
-                style = MaterialTheme.typography.bodyMedium
-            )
         }
     }
 }
