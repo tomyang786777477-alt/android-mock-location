@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">模拟定位</string>
+    <string name="notification_channel_name">模拟定位服务</string>
+    <string name="notification_title">模拟定位运行中</string>
+</resources>
