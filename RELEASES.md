@@ -13,8 +13,7 @@
 | v1.6 | 7 | `1b3977dd52a5ba0210e5e89a5b5e19ced2935549` | 审查清单 13 项修复：失败提示不被覆盖、推送失败不假报、初始选点竞态、补 FUSED provider、选点持久化、运行中自动更新注入等；新增注入自检（回读 GPS/NETWORK/FUSED 坐标与 mock 标记） |
 | v1.7 | 8 | 见本文件所在提交 | 免 root 最新做法：推送 1Hz→4Hz；`satellites`/`meanCn0`/`maxCn0` extras；精度/海拔/速度/航向自然化与亚米抖动；枚举厂商 provider 四路注入；修自动更新旧任务覆盖、failAndStop 前台顺序、自检逐路判定；界面加使用提示 |
 
-| v1.7-public | 8 | 见公开版提交 | 公开版：去掉吉林一号/天地图/高德图层与全部内置密钥，底图只用 OpenStreetMap + CARTO（带署名），搜索只用 Nominatim/Photon；APK 发布在 [GitHub Release v1.7-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public) 附件，可直接下载安装 |
-| v1.8-public | 9 | 见本文件所在提交 | 公开版加自填密钥：设置里可填自己的天地图浏览器端 tk（瓦片/标注）+ 服务器端 tk（POI 搜索）与吉林一号 mk/tk（卫星影像），填了之后对应图层出现、可任意叠加标注，没填保持 OSM/CARTO 默认；密钥只存本机，APK 不含任何内置密钥；APK 发布在 [GitHub Release v1.8-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.8-public) 附件 |
+| v1.8-public | 9 | 见本文件所在提交 | 公开版加自填密钥：设置里可填自己的天地图浏览器端 tk（瓦片/标注）+ 服务器端 tk（POI 搜索）与吉林一号 mk/tk（卫星影像），填了之后对应图层出现、可任意叠加标注并自动切到国内底图，没填保持 OSM/CARTO 默认且瓦片失败时明确提示填 key；设置内含天地图官网申请入口与白名单留空说明；密钥只存本机，APK 不含任何内置密钥；APK 发布在 [GitHub Release v1.8-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.8-public) 附件 |
 
 说明：所有密钥只注入自用版交付 APK 的本地配置，未进入本仓库；仓库克隆构建
 自用版需自行在 `app/src/personal/java/com/tomyang/mocklocation/LocalKeys.kt`

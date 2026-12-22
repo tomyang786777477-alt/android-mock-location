@@ -15,16 +15,17 @@
 - **标注**：CARTO 标注（可开关叠加）
 - **地址搜索**：OpenStreetMap Nominatim + Photon（遵守其使用政策，带应用标识）
 - **自填天地图 key（国内可用）**：在 [tianditu.gov.cn](https://www.tianditu.gov.cn/)
-  服务中心免费申请，创建应用时分别建「浏览器端」和「服务器端」两个 tk，
-  填入 App 设置后图层面板出现天地图影像/矢量/标注，地址搜索启用
-  天地图 POI；只填一个也能用，另一用途自动借用
+  注册登录并实名认证后，在开发资源/控制台免费申请，创建应用时分别建
+  「浏览器端」（瓦片/标注）和「服务器端」（地址搜索）两个 tk，
+  域名白名单留空不限制；填入 App 设置保存后自动切到天地图底图，
+  图层面板出现天地图影像/矢量/标注，地址搜索启用天地图 POI；
+  只填一个也能用，另一用途自动借用。没填 key 时境外底图在国内
+  可能加载不了，App 会在瓦片失败时明确提示去填 key，不会白屏
 - **自填吉林一号 key**：在吉林一号平台申请 mk/tk，填入 App 设置后
   图层面板出现吉林一号卫星影像，可叠加天地图/CARTO 标注
 - **下载**：[GitHub Release v1.8-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.8-public)
   附件 `android-mock-location-1.8-public.apk`（minify 构建、debug 签名，
-  可直接安装；SHA256 见 Release 说明）。旧版
-  [v1.7-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public)
-  仍可下载
+  可直接安装；SHA256 见 Release 说明）
 - **使用方法**：安装后开启开发者选项（设置 → 关于手机 → 连点版本号 7 次），
   在开发者选项「选择模拟位置应用」中选本应用，授予定位权限，
   地图选点或搜索地址后点「开始模拟」，点「停止」恢复真实定位
