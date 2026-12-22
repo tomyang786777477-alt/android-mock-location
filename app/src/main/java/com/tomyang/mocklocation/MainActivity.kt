@@ -164,49 +164,30 @@ private fun MockLocationScreen() {
 
     var latitudeText by rememberSaveable { mutableStateOf(fmt(wgsLatitude)) }
     var longitudeText by rememberSaveable { mutableStateOf(fmt(wgsLongitude)) }
-    // JL1 keys are built in from the git-ignored LocalKeys.kt and are
-    // not shown or editable in the UI.
-    val jl1MkText = LocalKeys.JL1_MK
-    val jl1TkText = LocalKeys.JL1_TK
-    // Tianditu tk is built in from LocalKeys.kt (primary + backup);
-    // the settings field is an optional override, empty = built-in.
-    var tiandituTkOverride by remember {
-        mutableStateOf(prefs.getString("tianditu_tk", "") ?: "")
-    }
-    val tiandituTkText = tiandituTkOverride.ifBlank { LocalKeys.TIANDITU_TK }
-    val tiandituTkBackup = LocalKeys.TIANDITU_TK_BACKUP
-    var gaodeKeyText by remember {
-        mutableStateOf(prefs.getString("gaode_key", "") ?: "")
-    }
-    // Versioned (v2) layer preferences: upgrading users get the new
-    // defaults (JL1 imagery + Tianditu labels on) instead of a stale
-    // v1.4 choice such as CARTO labels.
+    // Edition keys/layers: personal edition has the owner's built-in
+    // keys (git-ignored LocalKeys.kt, personal source set); the public
+    // edition has no keys and only OSM/CARTO layers. See Edition.kt in
+    // each flavor source set. Optional key overrides come from
+    // settings (personal edition only; empty = built-in).
+    val mapKey1 = Edition.mapKey1
+    val mapKey2 = Edition.mapKey2
+    val initialKeyOverrides = remember { Edition.readKeyOverrides(prefs) }
+    var keyOverride1 by remember { mutableStateOf(initialKeyOverrides.first) }
+    var keyOverride2 by remember { mutableStateOf(initialKeyOverrides.second) }
+    val mapKey3 = keyOverride1.ifBlank { Edition.mapKey3 }
+    val mapKey4 = Edition.mapKey4
     var baseLayer by remember {
-        mutableStateOf(
-            prefs.getString("base_layer_v2", null)
-                ?: if (jl1MkText.isNotBlank() && jl1TkText.isNotBlank()) "jl1" else "gaode"
-        )
+        mutableStateOf(Edition.initialBaseLayer(prefs))
     }
     var labelEnabled by remember {
-        mutableStateOf(prefs.getBoolean("label_enabled_v2", true))
+        mutableStateOf(Edition.initialLabelEnabled(prefs))
     }
     var labelSource by remember {
-        mutableStateOf(
-            prefs.getString("label_source_v2", null)
-                ?: if (tiandituTkText.isNotBlank() || tiandituTkBackup.isNotBlank()) {
-                    "tianditu"
-                } else {
-                    "carto"
-                }
-        )
+        mutableStateOf(Edition.initialLabelSource(prefs))
     }
     fun effectiveLabelLayer(): String = if (labelEnabled) labelSource else "none"
     fun saveLayerPrefs() {
-        prefs.edit()
-            .putString("base_layer_v2", baseLayer)
-            .putBoolean("label_enabled_v2", labelEnabled)
-            .putString("label_source_v2", labelSource)
-            .apply()
+        Edition.saveLayerPrefs(prefs, baseLayer, labelEnabled, labelSource)
     }
     var showSettings by remember { mutableStateOf(false) }
     var showLayers by remember { mutableStateOf(false) }
@@ -228,7 +209,7 @@ private fun MockLocationScreen() {
     var mapStatus by remember { mutableStateOf<String?>(null) }
 
     fun displayCoords(): Pair<Double, Double> =
-        if (baseLayer == "gaode" || baseLayer == "gaode_sat") {
+        if (baseLayer in Edition.gcjBaseLayers) {
             val c = CoordinateTransform.wgs84ToGcj02(wgsLatitude, wgsLongitude)
             c.latitude to c.longitude
         } else {
@@ -245,8 +226,8 @@ private fun MockLocationScreen() {
         val zoom = if (firstMapConfig) 15 else 0
         firstMapConfig = false
         webView?.evaluateJavascript(
-            "window.setKeys && setKeys(${jsString(jl1MkText)}, ${jsString(jl1TkText)}, " +
-                "${jsString(tiandituTkText)}, ${jsString(tiandituTkBackup)});" +
+            "window.setKeys && setKeys(${jsString(mapKey1)}, ${jsString(mapKey2)}, " +
+                "${jsString(mapKey3)}, ${jsString(mapKey4)});" +
                 "window.setBaseLayer && setBaseLayer(${jsString(baseLayer)});" +
                 "window.setLabelLayer && setLabelLayer(${jsString(effectiveLabelLayer())});" +
                 (if (moveToSelection) {
@@ -440,11 +421,11 @@ private fun MockLocationScreen() {
         scope.launch {
             Geocoder.search(
                                 searchText, wgsLatitude, wgsLongitude,
-                                // Search API prefers the server-end tk;
-                                // browser-end tk is the fallback.
-                                tiandituTkOverride.ifBlank { LocalKeys.TIANDITU_TK_SERVER },
-                                gaodeKeyText.trim(),
-                                tiandituTkText.trim()
+                                // Personal edition: key-based extra
+                                // sources; public edition: ignored.
+                                keyOverride1.trim(),
+                                keyOverride2.trim(),
+                                mapKey3.trim()
                             )
                 .onSuccess { places ->
                     searchResults = places
@@ -472,6 +453,9 @@ private fun MockLocationScreen() {
                 @SuppressLint("SetJavaScriptEnabled")
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
+                    settings.userAgentString =
+                        "MockLocationApp/1.7 (development testing; " +
+                        "github.com/tomyang786777477-alt/android-mock-location)"
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
@@ -594,20 +578,11 @@ private fun MockLocationScreen() {
                             },
                             tileErrorCallback = { layer ->
                                 post {
-                                    val friendly = when (layer) {
-                                        "jl1" -> "吉林一号卫星"
-                                        "gaode" -> "高德矢量"
-                                        "gaode_sat" -> "高德卫星"
-                                        "tianditu" -> "天地图影像"
-                                        "tianditu_vec" -> "天地图矢量"
-                                        "label:tianditu" -> "天地图标注"
-                                        "label:carto" -> "CARTO标注"
-                                        "label:gaode" -> "高德标注"
-                                        else -> layer
-                                    }
+                                    val friendly =
+                                        Edition.layerNames[layer] ?: layer
                                     mapTileError =
-                                        "地图瓦片加载失败（$friendly），请检查网络" +
-                                        "（天地图对境外 IP/VPN 敏感），或在图层面板切换底图/标注重试"
+                                        "地图瓦片加载失败（$friendly），请检查网络，" +
+                                        "或在图层面板切换底图/标注重试"
                                 }
                             },
                             mapStatusCallback = { status ->
@@ -822,21 +797,10 @@ private fun MockLocationScreen() {
                     }
                     Text("底图", style = MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "jl1" to "吉林一号卫星",
-                            "gaode" to "高德矢量",
-                            "gaode_sat" to "高德卫星",
-                            "tianditu" to "天地图影像",
-                            "tianditu_vec" to "天地图矢量"
-                        ).forEach { (id, label) ->
-                            val enabled = when (id) {
-                                "jl1" -> jl1MkText.isNotBlank() && jl1TkText.isNotBlank()
-                                "tianditu", "tianditu_vec" -> tiandituTkText.isNotBlank()
-                                else -> true
-                            }
+                        Edition.baseLayers.forEach { (id, label) ->
                             FilterChip(
                                 selected = baseLayer == id,
-                                enabled = enabled,
+                                enabled = Edition.baseLayerEnabled(id),
                                 onClick = {
                                     baseLayer = id
                                     saveLayerPrefs()
@@ -866,14 +830,10 @@ private fun MockLocationScreen() {
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            "tianditu" to "天地图标注",
-                            "carto" to "CARTO（对齐）",
-                            "gaode" to "高德（偏移）"
-                        ).forEach { (id, label) ->
+                        Edition.labelLayers.forEach { (id, label) ->
                             FilterChip(
                                 selected = labelEnabled && labelSource == id,
-                                enabled = id != "tianditu" || tiandituTkText.isNotBlank(),
+                                enabled = Edition.labelLayerEnabled(id),
                                 onClick = {
                                     labelSource = id
                                     labelEnabled = true
@@ -885,9 +845,7 @@ private fun MockLocationScreen() {
                         }
                     }
                     Text(
-                        "底图与标注可任意组合：如吉林一号卫星影像 + 天地图标注。" +
-                            "吉林一号/天地图为 WGS-84，高德为 GCJ-02（叠加在卫星图上会偏移）；" +
-                            "切换时选点不漂移。点面板外、按返回键或「关闭」可关掉本面板。",
+                        Edition.layerNote,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -960,32 +918,14 @@ private fun MockLocationScreen() {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("在地图上显示手动输入的经纬度") }
-                    OutlinedTextField(
-                        value = tiandituTkOverride,
-                        onValueChange = { tiandituTkOverride = it },
-                        label = { Text("天地图 tk（可选覆盖，留空用内置）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    EditionKeySettings(
+                        prefs = prefs,
+                        keyOverride1 = keyOverride1,
+                        onKeyOverride1Change = { keyOverride1 = it },
+                        keyOverride2 = keyOverride2,
+                        onKeyOverride2Change = { keyOverride2 = it },
+                        onSaved = { applyMapConfig() }
                     )
-                    OutlinedTextField(
-                        value = gaodeKeyText,
-                        onValueChange = { gaodeKeyText = it },
-                        label = { Text("高德 Web 服务 key（可选，搜索更强）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            prefs.edit()
-                                .putString("tianditu_tk", tiandituTkOverride.trim())
-                                .putString("gaode_key", gaodeKeyText.trim())
-                                .apply()
-                            tiandituTkOverride = tiandituTkOverride.trim()
-                            gaodeKeyText = gaodeKeyText.trim()
-                            applyMapConfig()
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("保存密钥并刷新地图") }
                     OutlinedButton(
                         onClick = {
                             context.startActivity(
@@ -998,8 +938,8 @@ private fun MockLocationScreen() {
                         "使用前请先在「开发者选项」中把本应用选为「模拟位置应用」。" +
                             "小米/HyperOS 还建议：设置→应用设置→本应用→省电策略选「无限制」、" +
                             "打开「自启动」，并在最近任务中锁定本应用，避免后台被杀导致推送中断。" +
-                            "高德兜底底图为免 key 瓦片（GCJ-02），可能随时失效；" +
-                            "地址搜索使用免 key 公共服务，可能不稳定。部分 App 使用自有定位 SDK" +
+                            Edition.settingsNote +
+                            "部分 App 使用自有定位 SDK" +
                             "（Wi-Fi/基站/IP 网络定位）或检测模拟定位，无法保证全部生效；" +
                             "底部「自检」回读与注入一致且 mock=是，说明系统注入正常。" +
                             "目标 App 跳回真实位置时可对照尝试：关闭系统定位服务中的" +
@@ -1048,7 +988,7 @@ private fun MockLocationScreen() {
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = if (baseLayer == "gaode" || baseLayer == "gaode_sat")
+                        text = if (baseLayer in Edition.gcjBaseLayers)
                             "GCJ-02" else "WGS-84",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1097,15 +1037,15 @@ private fun MockLocationScreen() {
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    if (baseLayer != "gaode") {
+                    if (baseLayer != Edition.fallbackBaseLayer) {
                         OutlinedButton(
                             onClick = {
-                                baseLayer = "gaode"
+                                baseLayer = Edition.fallbackBaseLayer
                                 saveLayerPrefs()
                                 applyMapConfig()
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("切换到高德矢量兜底图") }
+                        ) { Text(Edition.fallbackLabel) }
                     }
                 }
                 errorText?.let { error ->

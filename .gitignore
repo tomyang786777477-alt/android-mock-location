@@ -16,4 +16,5 @@ local.properties
 /app/build
 
 # Local service keys, never commit
+app/src/personal/java/com/tomyang/mocklocation/LocalKeys.kt
 app/src/main/java/com/tomyang/mocklocation/LocalKeys.kt

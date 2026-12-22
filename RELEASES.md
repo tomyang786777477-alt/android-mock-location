@@ -13,5 +13,9 @@
 | v1.6 | 7 | `1b3977dd52a5ba0210e5e89a5b5e19ced2935549` | 审查清单 13 项修复：失败提示不被覆盖、推送失败不假报、初始选点竞态、补 FUSED provider、选点持久化、运行中自动更新注入等；新增注入自检（回读 GPS/NETWORK/FUSED 坐标与 mock 标记） |
 | v1.7 | 8 | 见本文件所在提交 | 免 root 最新做法：推送 1Hz→4Hz；`satellites`/`meanCn0`/`maxCn0` extras；精度/海拔/速度/航向自然化与亚米抖动；枚举厂商 provider 四路注入；修自动更新旧任务覆盖、failAndStop 前台顺序、自检逐路判定；界面加使用提示 |
 
-说明：所有密钥只注入交付 APK 的本地配置，未进入本仓库；仓库克隆构建需自行在
-`LocalKeys.kt`（参考 `LocalKeys.kt.example`）填入自己的吉林一号/天地图密钥。
+| v1.7-public | 8 | 见公开版提交 | 公开版：去掉吉林一号/天地图/高德图层与全部内置密钥，底图只用 OpenStreetMap + CARTO（带署名），搜索只用 Nominatim/Photon；APK 由 GitHub Actions 构建并发布到 [Release v1.7-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public)（含 SHA256 校验文件） |
+
+说明：所有密钥只注入自用版交付 APK 的本地配置，未进入本仓库；仓库克隆构建
+自用版需自行在 `app/src/personal/java/com/tomyang/mocklocation/LocalKeys.kt`
+（参考 `LocalKeys.kt.example`）填入自己的吉林一号/天地图密钥。
+公开版（`publicEdition` flavor）不含任何密钥，APK 可公开下载。

@@ -5,7 +5,31 @@
 
 > 本应用仅供开发测试使用（例如测试基于位置的功能），请勿用于违反相关服务条款或法律法规的用途。
 
-## 功能
+## 公开版 APK（1.7-public）
+
+公开版不含任何内置密钥，已去掉吉林一号、天地图、高德图层与相关搜索源：
+
+- **底图**：OpenStreetMap 标准图、CARTO 彩色/浅色底图（均为 WGS-84，
+  地图数据 © OpenStreetMap contributors，底图 © CARTO）
+- **标注**：CARTO 标注（可开关叠加）
+- **地址搜索**：OpenStreetMap Nominatim + Photon（遵守其使用政策，带应用标识）
+- **下载**：GitHub Release
+  [v1.7-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public)
+  中的 `android-mock-location-1.7-public.apk`（debug 签名，
+  SHA256 见同 Release 的 `.sha256` 附件，下载后请核对校验和）
+- **使用方法**：安装后开启开发者选项（设置 → 关于手机 → 连点版本号 7 次），
+  在开发者选项「选择模拟位置应用」中选本应用，授予定位权限，
+  地图选点或搜索地址后点「开始模拟」，点「停止」恢复真实定位
+- **声明**：仅供开发测试使用（例如测试基于位置的功能），
+  请勿用于违反相关服务条款或法律法规的用途
+
+仓库代码分两个版本（product flavor）构建，共享全部功能代码，
+仅图层/搜索源/密钥不同：`personal` 为作者自用版（自备密钥，
+不发布 APK），`publicEdition` 为上述公开版。公开版由
+`.github/workflows/public-apk.yml` 在 GitHub Actions 上自动构建并发布，
+构建过程不接触任何密钥。
+
+## 功能（自用版）
 
 - **地图选点**：滑动地图或点击地图，红色准星处即为目标位置
   （WebView + 本地打包的 Leaflet 1.9.4）
@@ -61,8 +85,11 @@ provider，并用 `setTestProviderLocation()` 注入模拟坐标；
 - 包名：`com.tomyang.mocklocation`
 
 用 Android Studio 打开本项目，等待 Gradle 同步完成后即可运行到手机。
-首次构建前把 `LocalKeys.kt.example` 复制为同目录 `LocalKeys.kt`（密钥可留空，
-在 App 设置里填写；该文件已被 gitignore，不要提交）。
+构建公开版无需任何密钥：`gradle :app:assemblePublicEditionDebug`。
+构建自用版前把 `app/src/main/java/com/tomyang/mocklocation/LocalKeys.kt.example`
+复制为 `app/src/personal/java/com/tomyang/mocklocation/LocalKeys.kt`
+并填入自己的密钥（该文件已被 gitignore，不要提交），然后
+`gradle :app:assemblePersonalDebug`。
 仓库中只包含 `gradle/wrapper/gradle-wrapper.properties`（未包含二进制的
 `gradle-wrapper.jar`）：Android Studio 同步时会自动处理；
 若在命令行构建，请先运行 `gradle wrapper` 生成 wrapper，或使用本机已安装的 Gradle。

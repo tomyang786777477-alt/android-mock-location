@@ -1,8 +1,10 @@
 package com.tomyang.mocklocation
 
 /**
- * Copy this file to LocalKeys.kt (same folder) and fill in your own
- * keys, or leave them empty and fill keys in the app settings.
+ * Copy this file to app/src/personal/java/com/tomyang/mocklocation/LocalKeys.kt
+ * and fill in your own keys, or leave them empty and fill keys in the
+ * app settings. Only the personal flavor uses it; the public edition
+ * (publicEdition) has no keys at all.
  * LocalKeys.kt is git-ignored and must never be committed.
  */
 object LocalKeys {

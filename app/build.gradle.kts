@@ -18,6 +18,23 @@ android {
 
     }
 
+    // Two editions share all code; only the edition source sets differ.
+    // personal: owner's built-in keys (git-ignored LocalKeys.kt) and the
+    // full JL1/Tianditu/Gaode layer set. publicEdition: no keys, only
+    // key-less OSM/CARTO layers + Nominatim/Photon search, safe to
+    // publish. Build with assemblePersonalDebug / assemblePublicEditionDebug.
+    flavorDimensions += "edition"
+    productFlavors {
+        create("personal") {
+            dimension = "edition"
+            isDefault = true
+        }
+        create("publicEdition") {
+            dimension = "edition"
+            versionNameSuffix = "-public"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -36,6 +53,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // buildConfig stays off: generated Java breaks the offline
+        // in-process build here, and Edition.kt carries the flavor flag.
     }
     packaging {
         resources {
