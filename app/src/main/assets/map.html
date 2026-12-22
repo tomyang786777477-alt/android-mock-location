@@ -6,10 +6,20 @@
 <title>地图选点</title>
 <link rel="stylesheet" href="leaflet/leaflet.css">
 <style>
-  html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+  /* Fixed positioning: percentage heights collapsed to 0 in some
+     WebView builds, leaving Leaflet with a 0-height container
+     (no tiles, controls clipped, crosshair at the top). */
+  #map { position: fixed; left: 0; top: 0; right: 0; bottom: 0; }
+  #status {
+    position: fixed; left: 6px; bottom: 6px; z-index: 1100;
+    background: rgba(255,255,255,0.85); color: #333; font-size: 11px;
+    padding: 2px 6px; border-radius: 4px; pointer-events: none;
+    max-width: 90%;
+  }
   #crosshair {
-    position: absolute; left: 50%; top: 50%; width: 36px; height: 36px;
-    margin-left: -18px; margin-top: -18px; z-index: 1000;
+    position: fixed; left: 50%; top: 50%; width: 36px; height: 36px;
+    transform: translate(-50%, -50%); z-index: 1000;
     pointer-events: none;
   }
   #crosshair:before, #crosshair:after {
@@ -33,6 +43,17 @@
 <body>
 <div id="map"></div>
 <div id="crosshair"><div class="dot"></div></div>
+<div id="status">地图加载中…</div>
+<script>
+  // Surface JS errors instead of a silent blank map.
+  window.onerror = function (msg) {
+    var el = document.getElementById('status');
+    if (el) el.textContent = '地图脚本错误：' + msg;
+    if (window.AndroidBridge && AndroidBridge.onMapStatus) {
+      AndroidBridge.onMapStatus('JS错误：' + msg);
+    }
+  };
+</script>
 <script src="leaflet/leaflet.js"></script>
 <script>
   // Keys are supplied by the app from local settings (SharedPreferences /
@@ -116,26 +137,48 @@
   var baseLayer = gaodeLayer().addTo(map);
   var labelLayer = null;
 
-  // Report repeated tile failures to the app instead of a silent blank map.
+  // Visible tile-loading status + report failures to the app.
   var tileErrorCount = 0;
+  var tilesLoaded = 0;
+  function setStatus(text) {
+    var el = document.getElementById('status');
+    if (el) el.textContent = text;
+  }
   function watchTiles(layer, name) {
     layer.on('tileerror', function () {
       tileErrorCount += 1;
+      setStatus('瓦片加载失败×' + tileErrorCount + '（' + name + '）');
       if (tileErrorCount >= 3 && window.AndroidBridge &&
           AndroidBridge.onTileError) {
         AndroidBridge.onTileError(name);
       }
     });
-    layer.on('tileload', function () { tileErrorCount = 0; });
+    layer.on('tileload', function () {
+      tileErrorCount = 0;
+      tilesLoaded += 1;
+      setStatus('地图已加载（' + tilesLoaded + ' 块瓦片）');
+    });
     return layer;
   }
   function refreshSize() {
-    // Leaflet must re-measure after the WebView is laid out in Compose,
-    // otherwise panes can stay blank / misplaced.
-    setTimeout(function () { map.invalidateSize(); }, 50);
-    setTimeout(function () { map.invalidateSize(); }, 400);
+    // Force an explicit pixel size, then let Leaflet re-measure.
+    // Percentage heights collapsed to 0 on the user's device.
+    var el = document.getElementById('map');
+    el.style.width = window.innerWidth + 'px';
+    el.style.height = window.innerHeight + 'px';
+    map.invalidateSize();
+    if (window.AndroidBridge && AndroidBridge.onMapStatus) {
+      AndroidBridge.onMapStatus(
+        '地图容器 ' + window.innerWidth + '×' + window.innerHeight);
+    }
   }
-  window.addEventListener('resize', refreshSize);
+  function refreshSizeSoon() {
+    refreshSize();
+    setTimeout(refreshSize, 100);
+    setTimeout(refreshSize, 500);
+    setTimeout(refreshSize, 1500);
+  }
+  window.addEventListener('resize', refreshSizeSoon);
 
   function reportCenter() {
     var c = map.getCenter();
@@ -164,7 +207,7 @@
     tileErrorCount = 0;
     watchTiles(baseLayer, name).addTo(map);
     if (labelLayer) labelLayer.bringToFront();
-    refreshSize();
+    refreshSizeSoon();
   };
   window.setLabelLayer = function (name) {
     if (labelLayer) { map.removeLayer(labelLayer); labelLayer = null; }
@@ -177,10 +220,10 @@
   window.setMapCenter = function (lat, lng, zoom) {
     map.invalidateSize();
     map.setView([lat, lng], zoom || Math.max(map.getZoom(), 15));
-    refreshSize();
+    refreshSizeSoon();
   };
 
-  refreshSize();
+  refreshSizeSoon();
   reportCenter();
 </script>
 </body>

@@ -15,8 +15,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +26,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -45,7 +49,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -69,7 +75,8 @@ class MainActivity : ComponentActivity() {
 /** JS bridge: receives the map centre and tile errors from the Leaflet page. */
 private class MapBridge(
     private val onCenterChanged: (Double, Double, String) -> Unit,
-    private val onTileError: (String) -> Unit
+    private val onTileError: (String) -> Unit,
+    private val onMapStatus: (String) -> Unit
 ) {
     @JavascriptInterface
     fun onMapCenterChanged(latitude: Double, longitude: Double, datum: String) {
@@ -84,6 +91,11 @@ private class MapBridge(
     @JavascriptInterface
     fun onTileError(layer: String) {
         if (layer.length <= 32) onTileError(layer)
+    }
+
+    @JavascriptInterface
+    fun onMapStatus(status: String) {
+        if (status.length <= 200) onMapStatus(status)
     }
 }
 
@@ -139,6 +151,7 @@ private fun MockLocationScreen() {
 
     var webView by remember { mutableStateOf<WebView?>(null) }
     var mapTileError by remember { mutableStateOf<String?>(null) }
+    var mapStatus by remember { mutableStateOf<String?>(null) }
 
     fun displayCoords(): Pair<Double, Double> =
         if (baseLayer == "gaode" || baseLayer == "gaode_sat") {
@@ -480,30 +493,62 @@ private fun MockLocationScreen() {
                 text = "滑动地图或点击地图选点，红色准星处即为目标位置",
                 style = MaterialTheme.typography.bodyMedium
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(380.dp)
+            ) {
             AndroidView(
                 factory = { ctx ->
                     @SuppressLint("SetJavaScriptEnabled")
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        settings.allowFileAccess = true
+                        settings.allowFileAccess = false
                         settings.allowContentAccess = false
-                        // The bundled page is file:// while map tiles are
-                        // https://; without these, some WebView builds
-                        // silently block the tile images (blank map).
-                        @Suppress("DEPRECATION")
-                        settings.allowFileAccessFromFileURLs = true
-                        @Suppress("DEPRECATION")
-                        settings.allowUniversalAccessFromFileURLs = true
-                        settings.mixedContentMode =
-                            android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         settings.loadsImagesAutomatically = true
                         settings.blockNetworkImage = false
                         settings.blockNetworkLoads = false
                         settings.cacheMode =
                             android.webkit.WebSettings.LOAD_DEFAULT
                         settings.setSupportZoom(true)
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = false
                         webViewClient = object : WebViewClient() {
+                            // Serve bundled assets over a fake https origin
+                            // (like WebViewAssetLoader). Loading the page
+                            // via file:// left tiles blank on the user's
+                            // device; an https origin avoids file-origin
+                            // restrictions on remote tile images.
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: android.webkit.WebResourceRequest?
+                            ): android.webkit.WebResourceResponse? {
+                                val url = request?.url ?: return null
+                                if (url.host != "appassets.androidplatform.net") {
+                                    return null
+                                }
+                                val path = url.path?.removePrefix("/assets/")
+                                    ?: return null
+                                if (path.contains("..")) return null
+                                val mime = when {
+                                    path.endsWith(".html") -> "text/html"
+                                    path.endsWith(".js") ->
+                                        "application/javascript"
+                                    path.endsWith(".css") -> "text/css"
+                                    path.endsWith(".png") -> "image/png"
+                                    else -> "application/octet-stream"
+                                }
+                                return try {
+                                    android.webkit.WebResourceResponse(
+                                        mime, "utf-8",
+                                        ctx.assets.open(path)
+                                    )
+                                } catch (e: Exception) {
+                                    null
+                                }
+                            }
+
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: android.webkit.WebResourceRequest?
@@ -512,18 +557,66 @@ private fun MockLocationScreen() {
                                 // WebView (it holds the JS bridge); block
                                 // any navigation to remote content.
                                 val url = request?.url?.toString() ?: return true
-                                return !url.startsWith("file:///android_asset/")
+                                return !url.startsWith(
+                                    "https://appassets.androidplatform.net/"
+                                )
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                if (url != null &&
-                                    url.startsWith("file:///android_asset/")
+                                if (url != null && url.startsWith(
+                                        "https://appassets.androidplatform.net/"
+                                    )
                                 ) {
                                     applyMapConfig()
                                 }
                             }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: android.webkit.WebResourceRequest?,
+                                error: android.webkit.WebResourceError?
+                            ) {
+                                // Surface resource failures (tiles etc.)
+                                // instead of a silent blank map.
+                                val host = request?.url?.host ?: return
+                                if (host != "appassets.androidplatform.net") {
+                                    post {
+                                        mapStatus =
+                                            "资源加载失败：$host " +
+                                            (error?.description ?: "")
+                                    }
+                                }
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: android.webkit.WebResourceRequest?,
+                                response: android.webkit.WebResourceResponse?
+                            ) {
+                                val host = request?.url?.host ?: return
+                                if (host != "appassets.androidplatform.net") {
+                                    post {
+                                        mapStatus =
+                                            "资源 HTTP " +
+                                            (response?.statusCode ?: 0) +
+                                            "：$host"
+                                    }
+                                }
+                            }
                         }
-                        webChromeClient = WebChromeClient()
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(
+                                message: android.webkit.ConsoleMessage?
+                            ): Boolean {
+                                val text = message?.message() ?: return true
+                                if (message.messageLevel() ==
+                                    android.webkit.ConsoleMessage.MessageLevel.ERROR
+                                ) {
+                                    post { mapStatus = "地图脚本错误：$text" }
+                                }
+                                return true
+                            }
+                        }
                         addJavascriptInterface(
                             MapBridge(
                                 onCenterChanged = { lat, lng, datum ->
@@ -536,6 +629,9 @@ private fun MockLocationScreen() {
                                             "地图瓦片加载失败（$layer），请检查网络" +
                                             "或切换底图重试"
                                     }
+                                },
+                                onMapStatus = { status ->
+                                    post { mapStatus = status }
                                 }
                             ),
                             "AndroidBridge"
@@ -551,14 +647,41 @@ private fun MockLocationScreen() {
                             view.parent?.requestDisallowInterceptTouchEvent(disallow)
                             false
                         }
-                        loadUrl("file:///android_asset/map.html")
+                        loadUrl(
+                            "https://appassets.androidplatform.net/assets/map.html"
+                        )
                         webView = this
                     }
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(380.dp)
+                modifier = Modifier.fillMaxSize()
             )
+            // Crosshair drawn in Compose, centred on the map box, so it
+            // always marks the map centre regardless of WebView layout.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(width = 36.dp, height = 2.dp)
+                    .background(Color(0xFFD32F2F))
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(width = 2.dp, height = 36.dp)
+                    .background(Color(0xFFD32F2F))
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(8.dp)
+                    .background(Color(0xFFD32F2F), CircleShape)
+            )
+            }
+            mapStatus?.let { status ->
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
             mapTileError?.let { message ->
                 Text(
                     text = message,
