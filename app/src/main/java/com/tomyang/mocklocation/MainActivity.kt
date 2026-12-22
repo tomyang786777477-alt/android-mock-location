@@ -12,11 +12,13 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -84,9 +87,14 @@ class MainActivity : ComponentActivity() {
 
 /** JS bridge: receives the map centre and tile errors from the Leaflet page. */
 private class MapBridge(
-    private val onCenterChanged: (Double, Double, String) -> Unit,
-    private val onTileError: (String) -> Unit,
-    private val onMapStatus: (String) -> Unit
+    // Callback names must differ from the @JavascriptInterface method
+    // names below: with identical names, onMapStatus(status) inside
+    // the method resolved to the method itself (infinite recursion ->
+    // StackOverflowError thrown into JS, aborting layer switching and
+    // leaving the initial fallback base layer on screen).
+    private val centerChangedCallback: (Double, Double, String) -> Unit,
+    private val tileErrorCallback: (String) -> Unit,
+    private val mapStatusCallback: (String) -> Unit
 ) {
     @JavascriptInterface
     fun onMapCenterChanged(latitude: Double, longitude: Double, datum: String) {
@@ -94,18 +102,18 @@ private class MapBridge(
         if (latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
             (datum == "WGS84" || datum == "GCJ02")
         ) {
-            onCenterChanged(latitude, longitude, datum)
+            centerChangedCallback(latitude, longitude, datum)
         }
     }
 
     @JavascriptInterface
     fun onTileError(layer: String) {
-        if (layer.length <= 32) onTileError(layer)
+        if (layer.length <= 32) tileErrorCallback(layer)
     }
 
     @JavascriptInterface
     fun onMapStatus(status: String) {
-        if (status.length <= 200) onMapStatus(status)
+        if (status.length <= 200) mapStatusCallback(status)
     }
 }
 
@@ -149,13 +157,35 @@ private fun MockLocationScreen() {
     var gaodeKeyText by remember {
         mutableStateOf(prefs.getString("gaode_key", "") ?: "")
     }
+    // Versioned (v2) layer preferences: upgrading users get the new
+    // defaults (JL1 imagery + Tianditu labels on) instead of a stale
+    // v1.4 choice such as CARTO labels.
     var baseLayer by remember {
         mutableStateOf(
-            if (jl1MkText.isNotBlank() && jl1TkText.isNotBlank()) "jl1" else "gaode"
+            prefs.getString("base_layer_v2", null)
+                ?: if (jl1MkText.isNotBlank() && jl1TkText.isNotBlank()) "jl1" else "gaode"
         )
     }
-    var labelLayer by remember {
-        mutableStateOf(if (tiandituTkText.isNotBlank() || tiandituTkBackup.isNotBlank()) "tianditu" else "carto")
+    var labelEnabled by remember {
+        mutableStateOf(prefs.getBoolean("label_enabled_v2", true))
+    }
+    var labelSource by remember {
+        mutableStateOf(
+            prefs.getString("label_source_v2", null)
+                ?: if (tiandituTkText.isNotBlank() || tiandituTkBackup.isNotBlank()) {
+                    "tianditu"
+                } else {
+                    "carto"
+                }
+        )
+    }
+    fun effectiveLabelLayer(): String = if (labelEnabled) labelSource else "none"
+    fun saveLayerPrefs() {
+        prefs.edit()
+            .putString("base_layer_v2", baseLayer)
+            .putBoolean("label_enabled_v2", labelEnabled)
+            .putString("label_source_v2", labelSource)
+            .apply()
     }
     var showSettings by remember { mutableStateOf(false) }
     var showLayers by remember { mutableStateOf(false) }
@@ -188,7 +218,7 @@ private fun MockLocationScreen() {
             "window.setKeys && setKeys(${jsString(jl1MkText)}, ${jsString(jl1TkText)}, " +
                 "${jsString(tiandituTkText)}, ${jsString(tiandituTkBackup)});" +
                 "window.setBaseLayer && setBaseLayer(${jsString(baseLayer)});" +
-                "window.setLabelLayer && setLabelLayer(${jsString(labelLayer)});" +
+                "window.setLabelLayer && setLabelLayer(${jsString(effectiveLabelLayer())});" +
                 if (moveToSelection) {
                     "window.setMapCenter && setMapCenter($lat, $lng, 15);"
                 } else {
@@ -307,6 +337,11 @@ private fun MockLocationScreen() {
                 }
             searching = false
         }
+    }
+
+    BackHandler(enabled = showLayers || showSettings) {
+        showLayers = false
+        showSettings = false
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -432,18 +467,29 @@ private fun MockLocationScreen() {
                     }
                     addJavascriptInterface(
                         MapBridge(
-                            onCenterChanged = { lat, lng, datum ->
+                            centerChangedCallback = { lat, lng, datum ->
                                 // Bridge callbacks arrive off main thread.
                                 post { selectFromMap(lat, lng, datum) }
                             },
-                            onTileError = { layer ->
+                            tileErrorCallback = { layer ->
                                 post {
+                                    val friendly = when (layer) {
+                                        "jl1" -> "吉林一号卫星"
+                                        "gaode" -> "高德矢量"
+                                        "gaode_sat" -> "高德卫星"
+                                        "tianditu" -> "天地图影像"
+                                        "tianditu_vec" -> "天地图矢量"
+                                        "label:tianditu" -> "天地图标注"
+                                        "label:carto" -> "CARTO标注"
+                                        "label:gaode" -> "高德标注"
+                                        else -> layer
+                                    }
                                     mapTileError =
-                                        "地图瓦片加载失败（$layer），请检查网络" +
-                                        "或切换底图重试"
+                                        "地图瓦片加载失败（$friendly），请检查网络" +
+                                        "（天地图对境外 IP/VPN 敏感），或在图层面板切换底图/标注重试"
                                 }
                             },
-                            onMapStatus = { status ->
+                            mapStatusCallback = { status ->
                                 post { mapStatus = status }
                             }
                         ),
@@ -608,6 +654,21 @@ private fun MockLocationScreen() {
             ) { Text("设置") }
         }
 
+        // Tap-outside scrim closes whichever panel is open.
+        if (showLayers || showSettings) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        showLayers = false
+                        showSettings = false
+                    }
+            )
+        }
+
         // Layer panel.
         if (showLayers) {
             Card(
@@ -616,11 +677,28 @@ private fun MockLocationScreen() {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(start = 12.dp, end = 12.dp, bottom = 190.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { /* consume: taps on panel don't close it */ }
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "图层",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showLayers = false }) {
+                            Text("关闭 ✕")
+                        }
+                    }
                     Text("底图", style = MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
@@ -638,24 +716,47 @@ private fun MockLocationScreen() {
                             FilterChip(
                                 selected = baseLayer == id,
                                 enabled = enabled,
-                                onClick = { baseLayer = id; applyMapConfig() },
+                                onClick = {
+                                    baseLayer = id
+                                    saveLayerPrefs()
+                                    applyMapConfig()
+                                },
                                 label = { Text(label) }
                             )
                         }
                     }
-                    Text("标注", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "标注",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(if (labelEnabled) "开" else "关")
+                        Switch(
+                            checked = labelEnabled,
+                            onCheckedChange = { enabled ->
+                                labelEnabled = enabled
+                                saveLayerPrefs()
+                                applyMapConfig(moveToSelection = false)
+                            }
+                        )
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
+                            "tianditu" to "天地图标注",
                             "carto" to "CARTO（对齐）",
-                            "gaode" to "高德（偏移）",
-                            "tianditu" to "天地图",
-                            "none" to "无标注"
+                            "gaode" to "高德（偏移）"
                         ).forEach { (id, label) ->
                             FilterChip(
-                                selected = labelLayer == id,
+                                selected = labelEnabled && labelSource == id,
                                 enabled = id != "tianditu" || tiandituTkText.isNotBlank(),
                                 onClick = {
-                                    labelLayer = id
+                                    labelSource = id
+                                    labelEnabled = true
+                                    saveLayerPrefs()
                                     applyMapConfig(moveToSelection = false)
                                 },
                                 label = { Text(label) }
@@ -663,8 +764,9 @@ private fun MockLocationScreen() {
                         }
                     }
                     Text(
-                        "吉林一号/天地图为 WGS-84，高德为 GCJ-02；切换时选点不漂移。" +
-                            "天地图注记默认叠加在卫星影像上。",
+                        "底图与标注可任意组合：如吉林一号卫星影像 + 天地图标注。" +
+                            "吉林一号/天地图为 WGS-84，高德为 GCJ-02（叠加在卫星图上会偏移）；" +
+                            "切换时选点不漂移。点面板外、按返回键或「关闭」可关掉本面板。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -680,6 +782,10 @@ private fun MockLocationScreen() {
                     .align(Alignment.Center)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { /* consume: taps on panel don't close it */ }
             ) {
                 Column(
                     modifier = Modifier
@@ -688,7 +794,19 @@ private fun MockLocationScreen() {
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("设置", style = MaterialTheme.typography.titleLarge)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "设置",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showSettings = false }) {
+                            Text("关闭 ✕")
+                        }
+                    }
                     OutlinedTextField(
                         value = latitudeText,
                         onValueChange = { latitudeText = it },
@@ -828,7 +946,11 @@ private fun MockLocationScreen() {
                     )
                     if (baseLayer != "gaode") {
                         OutlinedButton(
-                            onClick = { baseLayer = "gaode"; applyMapConfig() },
+                            onClick = {
+                                baseLayer = "gaode"
+                                saveLayerPrefs()
+                                applyMapConfig()
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("切换到高德矢量兜底图") }
                     }

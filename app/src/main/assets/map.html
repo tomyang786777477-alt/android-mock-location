@@ -50,10 +50,24 @@
   window.onerror = function (msg) {
     var el = document.getElementById('status');
     if (el) el.textContent = '地图脚本错误：' + msg;
-    if (window.AndroidBridge && AndroidBridge.onMapStatus) {
-      AndroidBridge.onMapStatus('JS错误：' + msg);
-    }
+    try {
+      if (window.AndroidBridge && AndroidBridge.onMapStatus) {
+        AndroidBridge.onMapStatus('JS错误：' + msg);
+      }
+    } catch (e) { /* never let reporting break the map */ }
   };
+  // All bridge calls go through here: if the native side throws, the
+  // exception must not abort the rest of the JS (in v1.4 a bridge
+  // exception during setKeys prevented setBaseLayer('jl1') from ever
+  // running, leaving the fallback Gaode base on screen).
+  function bridgeCall(method) {
+    try {
+      if (window.AndroidBridge && AndroidBridge[method]) {
+        AndroidBridge[method].apply(
+          AndroidBridge, Array.prototype.slice.call(arguments, 1));
+      }
+    } catch (e) { /* swallow: status reporting is best-effort */ }
+  }
 </script>
 <script src="leaflet/leaflet.js"></script>
 <script>
@@ -62,8 +76,8 @@
   var keys = { jl1Mk: '', jl1Tk: '', tiandituTk: '', tiandituTkBackup: '' };
   var tiandituBackupTried = false;
   // Datum of the currently displayed base layer: 'WGS84' or 'GCJ02'.
-  var currentDatum = 'GCJ02';
-  var currentBase = 'gaode';
+  var currentDatum = 'WGS84';
+  var currentBase = 'none';
   var currentLabel = 'none';
 
   var map = L.map('map', {
@@ -137,11 +151,13 @@
         attribution: '© 天地图注记' });
   }
 
-  var baseLayer = gaodeLayer().addTo(map);
+  // No base layer until the app sends keys + chosen layers; adding a
+  // fallback here first caused it to linger when config JS aborted.
+  var baseLayer = null;
   var labelLayer = null;
 
   // Visible tile-loading status + report failures to the app.
-  var tileErrorCount = 0;
+  var tileErrorsByLayer = {};
   var tilesLoaded = 0;
   function setStatus(text) {
     var el = document.getElementById('status');
@@ -161,15 +177,14 @@
         window.setLabelLayer(currentLabel);
         return;
       }
-      tileErrorCount += 1;
-      setStatus('瓦片加载失败×' + tileErrorCount + '（' + name + '）');
-      if (tileErrorCount >= 3 && window.AndroidBridge &&
-          AndroidBridge.onTileError) {
-        AndroidBridge.onTileError(name);
+      tileErrorsByLayer[name] = (tileErrorsByLayer[name] || 0) + 1;
+      setStatus('瓦片加载失败×' + tileErrorsByLayer[name] + '（' + name + '）');
+      if (tileErrorsByLayer[name] >= 3) {
+        bridgeCall('onTileError', name);
       }
     });
     layer.on('tileload', function () {
-      tileErrorCount = 0;
+      tileErrorsByLayer[name] = 0;
       tilesLoaded += 1;
       setStatus('地图已加载（' + tilesLoaded + ' 块瓦片）');
     });
@@ -182,10 +197,8 @@
     el.style.width = window.innerWidth + 'px';
     el.style.height = window.innerHeight + 'px';
     map.invalidateSize();
-    if (window.AndroidBridge && AndroidBridge.onMapStatus) {
-      AndroidBridge.onMapStatus(
-        '地图容器 ' + window.innerWidth + '×' + window.innerHeight);
-    }
+    bridgeCall('onMapStatus',
+      '地图容器 ' + window.innerWidth + '×' + window.innerHeight);
   }
   function refreshSizeSoon() {
     refreshSize();
@@ -197,9 +210,7 @@
 
   function reportCenter() {
     var c = map.getCenter();
-    if (window.AndroidBridge && AndroidBridge.onMapCenterChanged) {
-      AndroidBridge.onMapCenterChanged(c.lat, c.lng, currentDatum);
-    }
+    bridgeCall('onMapCenterChanged', c.lat, c.lng, currentDatum);
   }
   map.on('moveend', reportCenter);
   map.on('click', function (e) { map.panTo(e.latlng); });
@@ -210,9 +221,7 @@
              tiandituTk: tiandituTk || '',
              tiandituTkBackup: tiandituTkBackup || '' };
     tiandituBackupTried = false;
-    // Rebuild current layers so new keys take effect.
-    window.setBaseLayer(currentBase);
-    window.setLabelLayer(currentLabel);
+    // Layers are (re)applied by the app right after setKeys.
   };
   window.setBaseLayer = function (name) {
     if (baseLayer) map.removeLayer(baseLayer);
@@ -222,7 +231,7 @@
     else if (name === 'tianditu') { baseLayer = tiandituImgLayer(); currentDatum = 'WGS84'; }
     else if (name === 'tianditu_vec') { baseLayer = tiandituVecLayer(); currentDatum = 'WGS84'; }
     else { baseLayer = gaodeLayer(); currentDatum = 'GCJ02'; }
-    tileErrorCount = 0;
+    tileErrorsByLayer[name] = 0;
     watchTiles(baseLayer, name).addTo(map);
     if (labelLayer) labelLayer.bringToFront();
     refreshSizeSoon();
