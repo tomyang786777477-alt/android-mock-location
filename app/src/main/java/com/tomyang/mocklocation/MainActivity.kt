@@ -295,6 +295,11 @@ private fun MockLocationScreen() {
      * (e.g. the centre callback after a layer switch).
      */
     fun scheduleAutoUpdate() {
+        // Cancel any pending update FIRST: an early return below must
+        // not leave a stale job that later injects an old selection
+        // over a newer one.
+        autoUpdateJob?.cancel()
+        autoUpdateJob = null
         if (!MockLocationState.isRunning.value) return
         val current = MockLocationState.injected.value
         if (current != null &&
@@ -303,12 +308,19 @@ private fun MockLocationScreen() {
         ) {
             return
         }
-        autoUpdateJob?.cancel()
-        val lat = wgsLatitude
-        val lng = wgsLongitude
         autoUpdateJob = scope.launch {
             delay(600)
-            if (MockLocationState.isRunning.value) startService(lat, lng)
+            // Re-read the latest selection at execution time and skip
+            // if it already matches what is injected.
+            if (!MockLocationState.isRunning.value) return@launch
+            val injectedNow = MockLocationState.injected.value
+            if (injectedNow != null &&
+                kotlin.math.abs(injectedNow.first - wgsLatitude) < 1e-7 &&
+                kotlin.math.abs(injectedNow.second - wgsLongitude) < 1e-7
+            ) {
+                return@launch
+            }
+            startService(wgsLatitude, wgsLongitude)
         }
     }
 
@@ -988,8 +1000,11 @@ private fun MockLocationScreen() {
                             "打开「自启动」，并在最近任务中锁定本应用，避免后台被杀导致推送中断。" +
                             "高德兜底底图为免 key 瓦片（GCJ-02），可能随时失效；" +
                             "地址搜索使用免 key 公共服务，可能不稳定。部分 App 使用自有定位 SDK" +
-                            "（Wi-Fi/基站网络定位）或检测模拟定位，无法保证全部生效；" +
+                            "（Wi-Fi/基站/IP 网络定位）或检测模拟定位，无法保证全部生效；" +
                             "底部「自检」回读与注入一致且 mock=是，说明系统注入正常。" +
+                            "目标 App 跳回真实位置时可对照尝试：关闭系统定位服务中的" +
+                            "「Wi-Fi 扫描」与「蓝牙扫描」、关 Wi-Fi 或开飞行模式（再单独开 Wi-Fi）、" +
+                            "先设好位置再用小窗/分屏打开目标 App 且不要划掉其后台（热启动更稳）。" +
                             "本应用仅供开发测试使用。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
