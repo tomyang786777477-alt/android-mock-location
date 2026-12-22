@@ -8,4 +8,7 @@ package com.tomyang.mocklocation
 object LocalKeys {
     const val JL1_MK = ""
     const val JL1_TK = ""
+    const val TIANDITU_TK = ""
+    const val TIANDITU_TK_BACKUP = ""
+    const val TIANDITU_TK_SERVER = ""
 }

@@ -59,7 +59,8 @@
 <script>
   // Keys are supplied by the app from local settings (SharedPreferences /
   // local build config). No keys are hard-coded in this file.
-  var keys = { jl1Mk: '', jl1Tk: '', tiandituTk: '' };
+  var keys = { jl1Mk: '', jl1Tk: '', tiandituTk: '', tiandituTkBackup: '' };
+  var tiandituBackupTried = false;
   // Datum of the currently displayed base layer: 'WGS84' or 'GCJ02'.
   var currentDatum = 'GCJ02';
   var currentBase = 'gaode';
@@ -148,6 +149,18 @@
   }
   function watchTiles(layer, name) {
     layer.on('tileerror', function () {
+      // Tianditu primary tk failing: retry once with the backup tk
+      // (the two keys may be browser/server types).
+      if ((name.indexOf('tianditu') === 0 || name === 'label:tianditu') &&
+          !tiandituBackupTried && keys.tiandituTkBackup &&
+          keys.tiandituTk !== keys.tiandituTkBackup) {
+        tiandituBackupTried = true;
+        keys.tiandituTk = keys.tiandituTkBackup;
+        setStatus('天地图主 key 瓦片失败，切换备用 key 重试…');
+        window.setBaseLayer(currentBase);
+        window.setLabelLayer(currentLabel);
+        return;
+      }
       tileErrorCount += 1;
       setStatus('瓦片加载失败×' + tileErrorCount + '（' + name + '）');
       if (tileErrorCount >= 3 && window.AndroidBridge &&
@@ -192,8 +205,11 @@
   map.on('click', function (e) { map.panTo(e.latlng); });
 
   // Called from Kotlin.
-  window.setKeys = function (jl1Mk, jl1Tk, tiandituTk) {
-    keys = { jl1Mk: jl1Mk || '', jl1Tk: jl1Tk || '', tiandituTk: tiandituTk || '' };
+  window.setKeys = function (jl1Mk, jl1Tk, tiandituTk, tiandituTkBackup) {
+    keys = { jl1Mk: jl1Mk || '', jl1Tk: jl1Tk || '',
+             tiandituTk: tiandituTk || '',
+             tiandituTkBackup: tiandituTkBackup || '' };
+    tiandituBackupTried = false;
     // Rebuild current layers so new keys take effect.
     window.setBaseLayer(currentBase);
     window.setLabelLayer(currentLabel);

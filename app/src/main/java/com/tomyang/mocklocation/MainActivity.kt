@@ -139,9 +139,13 @@ private fun MockLocationScreen() {
     // not shown or editable in the UI.
     val jl1MkText = LocalKeys.JL1_MK
     val jl1TkText = LocalKeys.JL1_TK
-    var tiandituTkText by remember {
+    // Tianditu tk is built in from LocalKeys.kt (primary + backup);
+    // the settings field is an optional override, empty = built-in.
+    var tiandituTkOverride by remember {
         mutableStateOf(prefs.getString("tianditu_tk", "") ?: "")
     }
+    val tiandituTkText = tiandituTkOverride.ifBlank { LocalKeys.TIANDITU_TK }
+    val tiandituTkBackup = LocalKeys.TIANDITU_TK_BACKUP
     var gaodeKeyText by remember {
         mutableStateOf(prefs.getString("gaode_key", "") ?: "")
     }
@@ -150,7 +154,9 @@ private fun MockLocationScreen() {
             if (jl1MkText.isNotBlank() && jl1TkText.isNotBlank()) "jl1" else "gaode"
         )
     }
-    var labelLayer by remember { mutableStateOf("carto") }
+    var labelLayer by remember {
+        mutableStateOf(if (tiandituTkText.isNotBlank() || tiandituTkBackup.isNotBlank()) "tianditu" else "carto")
+    }
     var showSettings by remember { mutableStateOf(false) }
     var showLayers by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -180,7 +186,7 @@ private fun MockLocationScreen() {
         val (lat, lng) = displayCoords()
         webView?.evaluateJavascript(
             "window.setKeys && setKeys(${jsString(jl1MkText)}, ${jsString(jl1TkText)}, " +
-                "${jsString(tiandituTkText)});" +
+                "${jsString(tiandituTkText)}, ${jsString(tiandituTkBackup)});" +
                 "window.setBaseLayer && setBaseLayer(${jsString(baseLayer)});" +
                 "window.setLabelLayer && setLabelLayer(${jsString(labelLayer)});" +
                 if (moveToSelection) {
@@ -281,7 +287,14 @@ private fun MockLocationScreen() {
         searchMessage = null
         searchResults = emptyList()
         scope.launch {
-            Geocoder.search(searchText, wgsLatitude, wgsLongitude, tiandituTkText.trim(), gaodeKeyText.trim())
+            Geocoder.search(
+                                searchText, wgsLatitude, wgsLongitude,
+                                // Search API prefers the server-end tk;
+                                // browser-end tk is the fallback.
+                                tiandituTkOverride.ifBlank { LocalKeys.TIANDITU_TK_SERVER },
+                                gaodeKeyText.trim(),
+                                tiandituTkText.trim()
+                            )
                 .onSuccess { places ->
                     searchResults = places
                     if (places.isEmpty()) {
@@ -651,7 +664,7 @@ private fun MockLocationScreen() {
                     }
                     Text(
                         "吉林一号/天地图为 WGS-84，高德为 GCJ-02；切换时选点不漂移。" +
-                            "天地图需在设置里填 tk。",
+                            "天地图注记默认叠加在卫星影像上。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -709,9 +722,9 @@ private fun MockLocationScreen() {
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("在地图上显示手动输入的经纬度") }
                     OutlinedTextField(
-                        value = tiandituTkText,
-                        onValueChange = { tiandituTkText = it },
-                        label = { Text("天地图 tk（可选）") },
+                        value = tiandituTkOverride,
+                        onValueChange = { tiandituTkOverride = it },
+                        label = { Text("天地图 tk（可选覆盖，留空用内置）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -725,10 +738,10 @@ private fun MockLocationScreen() {
                     Button(
                         onClick = {
                             prefs.edit()
-                                .putString("tianditu_tk", tiandituTkText.trim())
+                                .putString("tianditu_tk", tiandituTkOverride.trim())
                                 .putString("gaode_key", gaodeKeyText.trim())
                                 .apply()
-                            tiandituTkText = tiandituTkText.trim()
+                            tiandituTkOverride = tiandituTkOverride.trim()
                             gaodeKeyText = gaodeKeyText.trim()
                             applyMapConfig()
                         },

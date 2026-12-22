@@ -43,14 +43,15 @@ object Geocoder {
     )
 
     private const val USER_AGENT =
-        "MockLocationApp/1.3 (personal development testing; github.com/tomyang786777477-alt/android-mock-location)"
+        "MockLocationApp/1.4 (personal development testing; github.com/tomyang786777477-alt/android-mock-location)"
 
     suspend fun search(
         query: String,
         biasLatitude: Double,
         biasLongitude: Double,
         tiandituTk: String = "",
-        gaodeKey: String = ""
+        gaodeKey: String = "",
+        tiandituTkBackup: String = ""
     ): Result<List<Place>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext Result.success(emptyList())
@@ -60,10 +61,21 @@ object Geocoder {
                     async { runCatching { searchNominatim(trimmed, biasLatitude, biasLongitude) }.getOrDefault(emptyList()) },
                     async { runCatching { searchPhoton(trimmed, biasLatitude, biasLongitude) }.getOrDefault(emptyList()) }
                 )
-                if (tiandituTk.isNotBlank()) {
+                if (tiandituTk.isNotBlank() || tiandituTkBackup.isNotBlank()) {
                     jobs += async {
-                        runCatching { searchTianditu(trimmed, tiandituTk) }
-                            .getOrDefault(emptyList())
+                        // Primary tk first; fall back to the backup tk
+                        // (the two may be browser/server key types).
+                        val primary = if (tiandituTk.isNotBlank()) {
+                            runCatching { searchTianditu(trimmed, tiandituTk) }
+                                .getOrDefault(emptyList())
+                        } else emptyList()
+                        primary.ifEmpty {
+                            if (tiandituTkBackup.isNotBlank()) {
+                                runCatching {
+                                    searchTianditu(trimmed, tiandituTkBackup)
+                                }.getOrDefault(emptyList())
+                            } else emptyList()
+                        }
                     }
                 }
                 if (gaodeKey.isNotBlank()) {
