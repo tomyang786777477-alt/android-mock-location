@@ -24,6 +24,10 @@
     background: #d32f2f; border: 2px solid #fff; box-sizing: border-box;
   }
   .leaflet-container { font-size: 12px; }
+  /* Large, easy-to-tap +/- zoom buttons like native map apps. */
+  .leaflet-bar a {
+    width: 40px; height: 40px; line-height: 40px; font-size: 22px;
+  }
 </style>
 </head>
 <body>
@@ -39,42 +43,50 @@
   var currentBase = 'gaode';
   var currentLabel = 'none';
 
-  var map = L.map('map', { zoomControl: true, attributionControl: true })
-             .setView([39.90876, 116.39750], 13);
+  var map = L.map('map', {
+    zoomControl: true,          // visible +/- buttons
+    attributionControl: true,
+    touchZoom: true,            // pinch to zoom
+    doubleClickZoom: true,      // double-tap to zoom in
+    scrollWheelZoom: true,
+    minZoom: 3,
+    maxZoom: 18,
+    zoomSnap: 0.5
+  }).setView([39.90876, 116.39750], 13);
 
   function jl1Layer() {
     return L.tileLayer(
       'https://api.jl1mall.com/getMap?TileMatrix={z}&TileCol={x}&TileRow={y}' +
       '&sch=wmts&route=1&mk=' + encodeURIComponent(keys.jl1Mk) +
       '&tk=' + encodeURIComponent(keys.jl1Tk),
-      { maxZoom: 18, attribution: '© 吉林一号 2024年全国高质量一张图' });
+      { minZoom: 3, maxZoom: 18, attribution: '© 吉林一号 2024年全国高质量一张图' });
   }
   function gaodeLayer() {
     // Unofficial key-less fallback tiles, GCJ-02 datum.
     return L.tileLayer(
       'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-      { subdomains: ['1', '2', '3', '4'], maxZoom: 18,
+      { subdomains: ['1', '2', '3', '4'], minZoom: 3, maxZoom: 18,
         attribution: '© 高德地图 AutoNavi（兜底底图）' });
   }
   function gaodeSatLayer() {
     // Gaode satellite imagery, GCJ-02 datum, key-less fallback.
     return L.tileLayer(
       'https://webst0{s}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}',
-      { subdomains: ['1', '2', '3', '4'], maxZoom: 18,
+      { subdomains: ['1', '2', '3', '4'], minZoom: 3, maxZoom: 18,
         attribution: '© 高德卫星图 AutoNavi（兜底底图）' });
   }
   function tiandituVecLayer() {
     return L.tileLayer(
       'https://t{s}.tianditu.gov.cn/DataServer?T=vec_w&x={x}&y={y}&l={z}&tk=' +
       encodeURIComponent(keys.tiandituTk),
-      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], maxZoom: 18,
+      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], minZoom: 3, maxZoom: 18,
         attribution: '© 天地图' });
   }
   function tiandituImgLayer() {
     return L.tileLayer(
       'https://t{s}.tianditu.gov.cn/DataServer?T=img_w&x={x}&y={y}&l={z}&tk=' +
       encodeURIComponent(keys.tiandituTk),
-      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], maxZoom: 18,
+      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], minZoom: 3, maxZoom: 18,
         attribution: '© 天地图' });
   }
   function gaodeLabelLayer() {
@@ -82,14 +94,14 @@
     // base they are shifted by a few hundred metres.
     return L.tileLayer(
       'https://webst0{s}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}',
-      { subdomains: ['1', '2', '3', '4'], maxZoom: 18,
+      { subdomains: ['1', '2', '3', '4'], minZoom: 3, maxZoom: 18,
         attribution: '© 高德标注（GCJ-02，有偏移）' });
   }
   function cartoLabelLayer() {
     // WGS-84 labels aligned with satellite imagery, but sparse in China.
     return L.tileLayer(
       'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}.png',
-      { subdomains: 'abcd', maxZoom: 18,
+      { subdomains: 'abcd', minZoom: 3, maxZoom: 18,
         attribution: '© OpenStreetMap © CARTO' });
   }
   function tiandituLabelLayer() {
@@ -97,12 +109,33 @@
     return L.tileLayer(
       'https://t{s}.tianditu.gov.cn/DataServer?T=cia_w&x={x}&y={y}&l={z}&tk=' +
       encodeURIComponent(keys.tiandituTk),
-      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], maxZoom: 18,
+      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], minZoom: 3, maxZoom: 18,
         attribution: '© 天地图注记' });
   }
 
   var baseLayer = gaodeLayer().addTo(map);
   var labelLayer = null;
+
+  // Report repeated tile failures to the app instead of a silent blank map.
+  var tileErrorCount = 0;
+  function watchTiles(layer, name) {
+    layer.on('tileerror', function () {
+      tileErrorCount += 1;
+      if (tileErrorCount >= 3 && window.AndroidBridge &&
+          AndroidBridge.onTileError) {
+        AndroidBridge.onTileError(name);
+      }
+    });
+    layer.on('tileload', function () { tileErrorCount = 0; });
+    return layer;
+  }
+  function refreshSize() {
+    // Leaflet must re-measure after the WebView is laid out in Compose,
+    // otherwise panes can stay blank / misplaced.
+    setTimeout(function () { map.invalidateSize(); }, 50);
+    setTimeout(function () { map.invalidateSize(); }, 400);
+  }
+  window.addEventListener('resize', refreshSize);
 
   function reportCenter() {
     var c = map.getCenter();
@@ -128,8 +161,10 @@
     else if (name === 'tianditu') { baseLayer = tiandituImgLayer(); currentDatum = 'WGS84'; }
     else if (name === 'tianditu_vec') { baseLayer = tiandituVecLayer(); currentDatum = 'WGS84'; }
     else { baseLayer = gaodeLayer(); currentDatum = 'GCJ02'; }
-    baseLayer.addTo(map);
+    tileErrorCount = 0;
+    watchTiles(baseLayer, name).addTo(map);
     if (labelLayer) labelLayer.bringToFront();
+    refreshSize();
   };
   window.setLabelLayer = function (name) {
     if (labelLayer) { map.removeLayer(labelLayer); labelLayer = null; }
@@ -137,12 +172,15 @@
     if (name === 'gaode') labelLayer = gaodeLabelLayer();
     else if (name === 'carto') labelLayer = cartoLabelLayer();
     else if (name === 'tianditu') labelLayer = tiandituLabelLayer();
-    if (labelLayer) labelLayer.addTo(map);
+    if (labelLayer) watchTiles(labelLayer, 'label:' + name).addTo(map);
   };
   window.setMapCenter = function (lat, lng, zoom) {
+    map.invalidateSize();
     map.setView([lat, lng], zoom || Math.max(map.getZoom(), 15));
+    refreshSize();
   };
 
+  refreshSize();
   reportCenter();
 </script>
 </body>

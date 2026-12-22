@@ -66,9 +66,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** JS bridge: receives the map centre (GCJ-02) from the Leaflet page. */
+/** JS bridge: receives the map centre and tile errors from the Leaflet page. */
 private class MapBridge(
-    private val onCenterChanged: (Double, Double, String) -> Unit
+    private val onCenterChanged: (Double, Double, String) -> Unit,
+    private val onTileError: (String) -> Unit
 ) {
     @JavascriptInterface
     fun onMapCenterChanged(latitude: Double, longitude: Double, datum: String) {
@@ -78,6 +79,11 @@ private class MapBridge(
         ) {
             onCenterChanged(latitude, longitude, datum)
         }
+    }
+
+    @JavascriptInterface
+    fun onTileError(layer: String) {
+        if (layer.length <= 32) onTileError(layer)
     }
 }
 
@@ -132,6 +138,7 @@ private fun MockLocationScreen() {
     var searchMessage by remember { mutableStateOf<String?>(null) }
 
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var mapTileError by remember { mutableStateOf<String?>(null) }
 
     fun displayCoords(): Pair<Double, Double> =
         if (baseLayer == "gaode" || baseLayer == "gaode_sat") {
@@ -144,6 +151,7 @@ private fun MockLocationScreen() {
     fun jsString(value: String): String = org.json.JSONObject.quote(value)
 
     fun applyMapConfig(moveToSelection: Boolean = true) {
+        mapTileError = null
         val (lat, lng) = displayCoords()
         webView?.evaluateJavascript(
             "window.setKeys && setKeys(${jsString(jl1MkText)}, ${jsString(jl1TkText)}, " +
@@ -477,9 +485,23 @@ private fun MockLocationScreen() {
                     @SuppressLint("SetJavaScriptEnabled")
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = false
+                        settings.domStorageEnabled = true
                         settings.allowFileAccess = true
                         settings.allowContentAccess = false
+                        // The bundled page is file:// while map tiles are
+                        // https://; without these, some WebView builds
+                        // silently block the tile images (blank map).
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = true
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = true
+                        settings.mixedContentMode =
+                            android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        settings.loadsImagesAutomatically = true
+                        settings.blockNetworkImage = false
+                        settings.blockNetworkLoads = false
+                        settings.cacheMode =
+                            android.webkit.WebSettings.LOAD_DEFAULT
                         settings.setSupportZoom(true)
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -503,12 +525,32 @@ private fun MockLocationScreen() {
                         }
                         webChromeClient = WebChromeClient()
                         addJavascriptInterface(
-                            MapBridge { lat, lng, datum ->
-                                // Bridge callbacks arrive off the main thread.
-                                post { selectFromMap(lat, lng, datum) }
-                            },
+                            MapBridge(
+                                onCenterChanged = { lat, lng, datum ->
+                                    // Bridge callbacks arrive off main thread.
+                                    post { selectFromMap(lat, lng, datum) }
+                                },
+                                onTileError = { layer ->
+                                    post {
+                                        mapTileError =
+                                            "地图瓦片加载失败（$layer），请检查网络" +
+                                            "或切换底图重试"
+                                    }
+                                }
+                            ),
                             "AndroidBridge"
                         )
+                        // Keep map gestures (drag / pinch zoom) from being
+                        // stolen by the surrounding scrolling column.
+                        setOnTouchListener { view, event ->
+                            val disallow =
+                                event.actionMasked !=
+                                    android.view.MotionEvent.ACTION_UP &&
+                                    event.actionMasked !=
+                                    android.view.MotionEvent.ACTION_CANCEL
+                            view.parent?.requestDisallowInterceptTouchEvent(disallow)
+                            false
+                        }
                         loadUrl("file:///android_asset/map.html")
                         webView = this
                     }
@@ -517,6 +559,24 @@ private fun MockLocationScreen() {
                     .fillMaxWidth()
                     .height(380.dp)
             )
+            mapTileError?.let { message ->
+                Text(
+                    text = message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (baseLayer != "gaode") {
+                    OutlinedButton(
+                        onClick = {
+                            baseLayer = "gaode"
+                            applyMapConfig()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("切换到高德矢量兜底图")
+                    }
+                }
+            }
             Text(
                 text = "注入坐标（WGS-84，卫星定位）：${fmt(wgsLatitude)}, ${fmt(wgsLongitude)}\n" +
                     "对应 GCJ-02（高德/国内 App 显示）：${fmt(gcj.latitude)}, ${fmt(gcj.longitude)}\n" +
