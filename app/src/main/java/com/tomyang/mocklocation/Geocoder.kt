@@ -24,10 +24,10 @@ import kotlin.math.sqrt
  * selection, which fixes same-name places in other cities ranking first
  * (verified with Chengdu samples: 太平园 / 恒大绿洲 / 春熙路).
  *
- * The personal edition adds key-based sources via ExtraGeocoder
- * (owner's own keys, personal source set only); the public edition's
- * ExtraGeocoder returns nothing, so only the key-less sources above
- * ever run there.
+ * Key-based sources are added via ExtraGeocoder: the personal
+ * edition uses the owner's built-in keys, the public edition only
+ * the user's own Tianditu tk filled in settings (empty = key-less
+ * sources only).
  *
  * Free community services have usage policies: requests are
  * user-triggered only, carry an identifying User-Agent, and results are
@@ -43,7 +43,7 @@ object Geocoder {
     )
 
     private const val USER_AGENT =
-        "MockLocationApp/1.7 (development testing; github.com/tomyang786777477-alt/android-mock-location)"
+        "MockLocationApp/1.8 (development testing; github.com/tomyang786777477-alt/android-mock-location)"
 
     suspend fun search(
         query: String,

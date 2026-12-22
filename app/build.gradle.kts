@@ -13,16 +13,18 @@ android {
         applicationId = "com.tomyang.mocklocation"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.8"
 
     }
 
     // Two editions share all code; only the edition source sets differ.
     // personal: owner's built-in keys (git-ignored LocalKeys.kt) and the
-    // full JL1/Tianditu/Gaode layer set. publicEdition: no keys, only
-    // key-less OSM/CARTO layers + Nominatim/Photon search, safe to
-    // publish. Build with assemblePersonalDebug / assemblePublicEditionDebug.
+    // full JL1/Tianditu/Gaode layer set. publicEdition: no built-in
+    // keys, key-less OSM/CARTO layers + Nominatim/Photon search by
+    // default, plus optional user-filled Tianditu/JL1 keys in settings
+    // (local only), safe to publish.
+    // Build with assemblePersonalDebug / assemblePublicEditionDebug.
     flavorDimensions += "edition"
     productFlavors {
         create("personal") {

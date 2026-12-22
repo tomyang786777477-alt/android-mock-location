@@ -20,6 +20,12 @@ fun EditionKeySettings(
     onKeyOverride1Change: (String) -> Unit,
     keyOverride2: String,
     onKeyOverride2Change: (String) -> Unit,
+    // Slots 3/4 are the public edition's JL1 mk/tk fields; the
+    // personal edition has JL1 keys built in and ignores them.
+    keyOverride3: String,
+    onKeyOverride3Change: (String) -> Unit,
+    keyOverride4: String,
+    onKeyOverride4Change: (String) -> Unit,
     onSaved: () -> Unit
 ) {
     OutlinedTextField(
@@ -38,7 +44,7 @@ fun EditionKeySettings(
     )
     Button(
         onClick = {
-            Edition.saveKeyOverrides(prefs, keyOverride1, keyOverride2)
+            Edition.saveKeyOverrides(prefs, listOf(keyOverride1, keyOverride2))
             onKeyOverride1Change(keyOverride1.trim())
             onKeyOverride2Change(keyOverride2.trim())
             onSaved()

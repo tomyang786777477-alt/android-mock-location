@@ -5,17 +5,26 @@
 
 > 本应用仅供开发测试使用（例如测试基于位置的功能），请勿用于违反相关服务条款或法律法规的用途。
 
-## 公开版 APK（1.7-public）
+## 公开版 APK（1.8-public）
 
-公开版不含任何内置密钥，已去掉吉林一号、天地图、高德图层与相关搜索源：
+公开版不含任何内置密钥，默认只用免 key 地图；国内使用可在设置里
+自填自己的天地图 / 吉林一号密钥（只保存在本机，不上传）：
 
 - **底图**：OpenStreetMap 标准图、CARTO 彩色/浅色底图（均为 WGS-84，
   地图数据 © OpenStreetMap contributors，底图 © CARTO）
 - **标注**：CARTO 标注（可开关叠加）
 - **地址搜索**：OpenStreetMap Nominatim + Photon（遵守其使用政策，带应用标识）
-- **下载**：[GitHub Release v1.7-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public)
-  附件 `android-mock-location-1.7-public.apk`（minify 构建、debug 签名，
-  可直接安装；SHA256 见 Release 说明）
+- **自填天地图 key（国内可用）**：在 [tianditu.gov.cn](https://www.tianditu.gov.cn/)
+  服务中心免费申请，创建应用时分别建「浏览器端」和「服务器端」两个 tk，
+  填入 App 设置后图层面板出现天地图影像/矢量/标注，地址搜索启用
+  天地图 POI；只填一个也能用，另一用途自动借用
+- **自填吉林一号 key**：在吉林一号平台申请 mk/tk，填入 App 设置后
+  图层面板出现吉林一号卫星影像，可叠加天地图/CARTO 标注
+- **下载**：[GitHub Release v1.8-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.8-public)
+  附件 `android-mock-location-1.8-public.apk`（minify 构建、debug 签名，
+  可直接安装；SHA256 见 Release 说明）。旧版
+  [v1.7-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public)
+  仍可下载
 - **使用方法**：安装后开启开发者选项（设置 → 关于手机 → 连点版本号 7 次），
   在开发者选项「选择模拟位置应用」中选本应用，授予定位权限，
   地图选点或搜索地址后点「开始模拟」，点「停止」恢复真实定位
@@ -23,8 +32,9 @@
   请勿用于违反相关服务条款或法律法规的用途
 
 仓库代码分两个版本（product flavor）构建，共享全部功能代码，
-仅图层/搜索源/密钥不同：`personal` 为作者自用版（自备密钥，
-不发布 APK），`publicEdition` 为上述公开版，构建过程不接触任何密钥。
+仅图层/搜索源/密钥不同：`personal` 为作者自用版（密钥内置于本地配置，
+不发布 APK），`publicEdition` 为上述公开版，构建过程不接触任何密钥，
+用户自填密钥只存本机 SharedPreferences。
 
 ## 功能（自用版）
 
@@ -82,7 +92,8 @@ provider，并用 `setTestProviderLocation()` 注入模拟坐标；
 - 包名：`com.tomyang.mocklocation`
 
 用 Android Studio 打开本项目，等待 Gradle 同步完成后即可运行到手机。
-构建公开版无需任何密钥：`gradle :app:assemblePublicEditionRelease`。
+构建公开版无需任何密钥：`gradle :app:assemblePublicEditionRelease`，
+用户可在 App 设置里自填天地图 / 吉林一号密钥。
 构建自用版前把 `app/src/main/java/com/tomyang/mocklocation/LocalKeys.kt.example`
 复制为 `app/src/personal/java/com/tomyang/mocklocation/LocalKeys.kt`
 并填入自己的密钥（该文件已被 gitignore，不要提交），然后

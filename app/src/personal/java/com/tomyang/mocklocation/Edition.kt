@@ -18,14 +18,19 @@ object Edition {
     val mapKey4: String get() = LocalKeys.TIANDITU_TK_BACKUP
     val mapKey5: String get() = LocalKeys.TIANDITU_TK_SERVER
 
-    val baseLayers = listOf(
+    // Personal edition layers are static (built-in keys); the key
+    // flags only matter for the public edition's user-filled keys.
+    fun baseLayers(
+        hasTiandituKey: Boolean,
+        hasJl1Key: Boolean
+    ): List<Pair<String, String>> = listOf(
         "jl1" to "吉林一号卫星",
         "gaode" to "高德矢量",
         "gaode_sat" to "高德卫星",
         "tianditu" to "天地图影像",
         "tianditu_vec" to "天地图矢量"
     )
-    val labelLayers = listOf(
+    fun labelLayers(hasTiandituKey: Boolean): List<Pair<String, String>> = listOf(
         "tianditu" to "天地图标注",
         "carto" to "CARTO（对齐）",
         "gaode" to "高德（偏移）"
@@ -54,13 +59,17 @@ object Edition {
         "高德兜底底图为免 key 瓦片（GCJ-02），可能随时失效；" +
             "地址搜索使用免 key 公共服务，可能不稳定。"
 
-    fun baseLayerEnabled(id: String): Boolean = when (id) {
+    fun baseLayerEnabled(
+        id: String,
+        hasTiandituKey: Boolean,
+        hasJl1Key: Boolean
+    ): Boolean = when (id) {
         "jl1" -> mapKey1.isNotBlank() && mapKey2.isNotBlank()
         "tianditu", "tianditu_vec" -> mapKey3.isNotBlank()
         else -> true
     }
 
-    fun labelLayerEnabled(id: String): Boolean =
+    fun labelLayerEnabled(id: String, hasTiandituKey: Boolean): Boolean =
         id != "tianditu" || mapKey3.isNotBlank()
 
     // Versioned (v2) layer preferences: upgrading users get the new
@@ -70,7 +79,7 @@ object Edition {
     // fall back to the edition default.
     fun initialBaseLayer(prefs: SharedPreferences): String {
         val saved = prefs.getString("base_layer_v2", null)
-        if (saved != null && baseLayers.any { it.first == saved }) return saved
+        if (saved != null && baseLayers(true, true).any { it.first == saved }) return saved
         return if (mapKey1.isNotBlank() && mapKey2.isNotBlank()) "jl1" else "gaode"
     }
 
@@ -79,7 +88,7 @@ object Edition {
 
     fun initialLabelSource(prefs: SharedPreferences): String {
         val saved = prefs.getString("label_source_v2", null)
-        if (saved != null && labelLayers.any { it.first == saved }) return saved
+        if (saved != null && labelLayers(true).any { it.first == saved }) return saved
         return if (mapKey3.isNotBlank() || mapKey4.isNotBlank()) {
             "tianditu"
         } else {
@@ -100,15 +109,22 @@ object Edition {
             .apply()
     }
 
-    /** Optional key overrides from settings; empty = built-in keys. */
-    fun readKeyOverrides(prefs: SharedPreferences): Pair<String, String> =
-        (prefs.getString("tianditu_tk", "") ?: "") to
-            (prefs.getString("gaode_key", "") ?: "")
+    /**
+     * Optional key overrides from settings; empty = built-in keys.
+     * Slots: [Tianditu tk override, Gaode Web-service key, unused, unused]
+     * (slots 3/4 are the public edition's JL1 mk/tk fields).
+     */
+    fun readKeyOverrides(prefs: SharedPreferences): List<String> = listOf(
+        prefs.getString("tianditu_tk", "") ?: "",
+        prefs.getString("gaode_key", "") ?: "",
+        "",
+        ""
+    )
 
-    fun saveKeyOverrides(prefs: SharedPreferences, first: String, second: String) {
+    fun saveKeyOverrides(prefs: SharedPreferences, values: List<String>) {
         prefs.edit()
-            .putString("tianditu_tk", first.trim())
-            .putString("gaode_key", second.trim())
+            .putString("tianditu_tk", values.getOrElse(0) { "" }.trim())
+            .putString("gaode_key", values.getOrElse(1) { "" }.trim())
             .apply()
     }
 }

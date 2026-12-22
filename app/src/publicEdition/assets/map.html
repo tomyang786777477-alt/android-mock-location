@@ -71,9 +71,12 @@
 </script>
 <script src="leaflet/leaflet.js"></script>
 <script>
-  // Public edition map: key-less layers only, with attribution.
-  // OpenStreetMap standard tiles and CARTO basemaps, both WGS-84.
-  // No key-based tiles and no keys in this file.
+  // Public edition map: key-less OSM/CARTO layers by default, plus
+  // Tianditu / JL1 (吉林一号) layers that only work with the user's
+  // OWN keys filled in app settings and passed via setKeys. No keys
+  // are hard-coded in this file. All layers are WGS-84.
+  var keys = { jl1Mk: '', jl1Tk: '', tiandituTk: '', tiandituTkBackup: '' };
+  var tiandituBackupTried = false;
   var currentDatum = 'WGS84';
   var currentBase = 'none';
   var currentLabel = 'none';
@@ -112,6 +115,36 @@
       { subdomains: 'abcd', minZoom: 3, maxZoom: 18,
         attribution: '© OpenStreetMap contributors © CARTO' });
   }
+  function jl1Layer() {
+    // JL1 satellite imagery WMTS; needs the user's own mk/tk.
+    return L.tileLayer(
+      'https://api.jl1mall.com/getMap?TileMatrix={z}&TileCol={x}&TileRow={y}' +
+      '&sch=wmts&route=1&mk=' + encodeURIComponent(keys.jl1Mk) +
+      '&tk=' + encodeURIComponent(keys.jl1Tk),
+      { minZoom: 3, maxZoom: 18, attribution: '© 吉林一号 2024年全国高质量一张图' });
+  }
+  function tiandituImgLayer() {
+    return L.tileLayer(
+      'https://t{s}.tianditu.gov.cn/DataServer?T=img_w&x={x}&y={y}&l={z}&tk=' +
+      encodeURIComponent(keys.tiandituTk),
+      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], minZoom: 3, maxZoom: 18,
+        attribution: '© 天地图' });
+  }
+  function tiandituVecLayer() {
+    return L.tileLayer(
+      'https://t{s}.tianditu.gov.cn/DataServer?T=vec_w&x={x}&y={y}&l={z}&tk=' +
+      encodeURIComponent(keys.tiandituTk),
+      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], minZoom: 3, maxZoom: 18,
+        attribution: '© 天地图' });
+  }
+  function tiandituLabelLayer() {
+    // CGCS2000 annotation, aligned with WGS-84 imagery; needs a tk.
+    return L.tileLayer(
+      'https://t{s}.tianditu.gov.cn/DataServer?T=cia_w&x={x}&y={y}&l={z}&tk=' +
+      encodeURIComponent(keys.tiandituTk),
+      { subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'], minZoom: 3, maxZoom: 18,
+        attribution: '© 天地图注记' });
+  }
   function cartoLabelLayer() {
     return L.tileLayer(
       'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}.png',
@@ -133,6 +166,18 @@
   }
   function watchTiles(layer, name) {
     layer.on('tileerror', function () {
+      // Tianditu primary tk failing: retry once with the backup tk
+      // (browser-end vs server-end keys behave differently).
+      if ((name.indexOf('tianditu') === 0 || name === 'label:tianditu') &&
+          !tiandituBackupTried && keys.tiandituTkBackup &&
+          keys.tiandituTk !== keys.tiandituTkBackup) {
+        tiandituBackupTried = true;
+        keys.tiandituTk = keys.tiandituTkBackup;
+        setStatus('天地图主 key 瓦片失败，切换备用 key 重试…');
+        window.setBaseLayer(currentBase);
+        window.setLabelLayer(currentLabel);
+        return;
+      }
       tileErrorsByLayer[name] = (tileErrorsByLayer[name] || 0) + 1;
       setStatus('瓦片加载失败×' + tileErrorsByLayer[name] + '（' + name + '）');
       if (tileErrorsByLayer[name] >= 3) {
@@ -172,14 +217,23 @@
   map.on('moveend', reportCenter);
   map.on('click', function (e) { map.panTo(e.latlng); });
 
-  // Called from Kotlin. The public edition has no keys; setKeys is
-  // accepted for a shared bridge protocol and ignored.
-  window.setKeys = function () { /* no keys in the public edition */ };
+  // Called from Kotlin with the user's own keys from settings
+  // (empty strings when not filled in). Layers are (re)applied by
+  // the app right after setKeys.
+  window.setKeys = function (jl1Mk, jl1Tk, tiandituTk, tiandituTkBackup) {
+    keys = { jl1Mk: jl1Mk || '', jl1Tk: jl1Tk || '',
+             tiandituTk: tiandituTk || '',
+             tiandituTkBackup: tiandituTkBackup || '' };
+    tiandituBackupTried = false;
+  };
   window.setBaseLayer = function (name) {
     if (baseLayer) map.removeLayer(baseLayer);
     currentBase = name;
     currentDatum = 'WGS84';
-    if (name === 'carto_voyager') baseLayer = cartoVoyagerLayer();
+    if (name === 'jl1') baseLayer = jl1Layer();
+    else if (name === 'tianditu') baseLayer = tiandituImgLayer();
+    else if (name === 'tianditu_vec') baseLayer = tiandituVecLayer();
+    else if (name === 'carto_voyager') baseLayer = cartoVoyagerLayer();
     else if (name === 'carto_light') baseLayer = cartoLightLayer();
     else { name = 'osm'; currentBase = name; baseLayer = osmLayer(); }
     tileErrorsByLayer[name] = 0;
@@ -190,7 +244,8 @@
   window.setLabelLayer = function (name) {
     if (labelLayer) { map.removeLayer(labelLayer); labelLayer = null; }
     currentLabel = name;
-    if (name === 'carto') labelLayer = cartoLabelLayer();
+    if (name === 'tianditu') labelLayer = tiandituLabelLayer();
+    else if (name === 'carto') labelLayer = cartoLabelLayer();
     if (labelLayer) watchTiles(labelLayer, 'label:' + name).addTo(map);
   };
   window.setMapCenter = function (lat, lng, zoom) {

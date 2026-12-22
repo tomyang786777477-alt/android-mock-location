@@ -166,16 +166,48 @@ private fun MockLocationScreen() {
     var longitudeText by rememberSaveable { mutableStateOf(fmt(wgsLongitude)) }
     // Edition keys/layers: personal edition has the owner's built-in
     // keys (git-ignored LocalKeys.kt, personal source set); the public
-    // edition has no keys and only OSM/CARTO layers. See Edition.kt in
-    // each flavor source set. Optional key overrides come from
-    // settings (personal edition only; empty = built-in).
-    val mapKey1 = Edition.mapKey1
-    val mapKey2 = Edition.mapKey2
+    // edition has no built-in keys, defaults to OSM/CARTO layers, and
+    // lets users fill in their own Tianditu tk / JL1 mk+tk in settings
+    // (local SharedPreferences only). See Edition.kt in each flavor
+    // source set. Key override slots: personal = [Tianditu override,
+    // Gaode key, -, -]; public = [Tianditu browser tk, Tianditu
+    // server tk, JL1 mk, JL1 tk]. Field state vs saved state are kept
+    // apart so typing in settings does not change layers/search until
+    // the user taps save.
     val initialKeyOverrides = remember { Edition.readKeyOverrides(prefs) }
-    var keyOverride1 by remember { mutableStateOf(initialKeyOverrides.first) }
-    var keyOverride2 by remember { mutableStateOf(initialKeyOverrides.second) }
-    val mapKey3 = keyOverride1.ifBlank { Edition.mapKey3 }
-    val mapKey4 = Edition.mapKey4
+    var keyOverride1 by remember { mutableStateOf(initialKeyOverrides.getOrElse(0) { "" }) }
+    var keyOverride2 by remember { mutableStateOf(initialKeyOverrides.getOrElse(1) { "" }) }
+    var keyOverride3 by remember { mutableStateOf(initialKeyOverrides.getOrElse(2) { "" }) }
+    var keyOverride4 by remember { mutableStateOf(initialKeyOverrides.getOrElse(3) { "" }) }
+    var savedKeyOverride1 by remember { mutableStateOf(initialKeyOverrides.getOrElse(0) { "" }) }
+    var savedKeyOverride2 by remember { mutableStateOf(initialKeyOverrides.getOrElse(1) { "" }) }
+    var savedKeyOverride3 by remember { mutableStateOf(initialKeyOverrides.getOrElse(2) { "" }) }
+    var savedKeyOverride4 by remember { mutableStateOf(initialKeyOverrides.getOrElse(3) { "" }) }
+    // Effective map keys [JL1 mk, JL1 tk, Tianditu tile tk, backup tk]
+    // from the saved settings slots: JL1 is built-in (personal) or
+    // user-filled (public); the Tianditu tile tk is the personal
+    // override/built-in, or in public the browser-end tk borrowing
+    // the server-end tk if only that is set; the backup tk is the
+    // personal built-in backup, or in public the server-end tk for
+    // tile retry. A function (not vals) so applyMapConfig right after
+    // saving settings sees the new keys, not this composition's.
+    fun deriveMapKeys(): List<String> {
+        val jl1Mk = Edition.mapKey1.ifBlank { savedKeyOverride3 }
+        val jl1Tk = Edition.mapKey2.ifBlank { savedKeyOverride4 }
+        val tiandituTk = if (Edition.PUBLIC) {
+            savedKeyOverride1.ifBlank { savedKeyOverride2 }
+        } else {
+            savedKeyOverride1.ifBlank { Edition.mapKey3 }
+        }
+        val backupTk = Edition.mapKey4.ifBlank {
+            if (Edition.PUBLIC) savedKeyOverride2 else ""
+        }
+        return listOf(jl1Mk, jl1Tk, tiandituTk, backupTk)
+    }
+    val mapKeys = deriveMapKeys()
+    val mapKey3 = mapKeys[2]
+    val hasTiandituKey = mapKey3.isNotBlank()
+    val hasJl1Key = mapKeys[0].isNotBlank() && mapKeys[1].isNotBlank()
     var baseLayer by remember {
         mutableStateOf(Edition.initialBaseLayer(prefs))
     }
@@ -225,9 +257,10 @@ private fun MockLocationScreen() {
         // pass zoom 0 = keep the user's current zoom.
         val zoom = if (firstMapConfig) 15 else 0
         firstMapConfig = false
+        val keys = deriveMapKeys()
         webView?.evaluateJavascript(
-            "window.setKeys && setKeys(${jsString(mapKey1)}, ${jsString(mapKey2)}, " +
-                "${jsString(mapKey3)}, ${jsString(mapKey4)});" +
+            "window.setKeys && setKeys(${jsString(keys[0])}, ${jsString(keys[1])}, " +
+                "${jsString(keys[2])}, ${jsString(keys[3])});" +
                 "window.setBaseLayer && setBaseLayer(${jsString(baseLayer)});" +
                 "window.setLabelLayer && setLabelLayer(${jsString(effectiveLabelLayer())});" +
                 (if (moveToSelection) {
@@ -421,10 +454,12 @@ private fun MockLocationScreen() {
         scope.launch {
             Geocoder.search(
                                 searchText, wgsLatitude, wgsLongitude,
-                                // Personal edition: key-based extra
-                                // sources; public edition: ignored.
-                                keyOverride1.trim(),
-                                keyOverride2.trim(),
+                                // Key-based extra sources with the
+                                // saved settings keys (personal:
+                                // Tianditu/Gaode; public: user-filled
+                                // Tianditu tk, empty = key-less only).
+                                savedKeyOverride1.trim(),
+                                savedKeyOverride2.trim(),
                                 mapKey3.trim()
                             )
                 .onSuccess { places ->
@@ -797,10 +832,10 @@ private fun MockLocationScreen() {
                     }
                     Text("底图", style = MaterialTheme.typography.titleMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Edition.baseLayers.forEach { (id, label) ->
+                        Edition.baseLayers(hasTiandituKey, hasJl1Key).forEach { (id, label) ->
                             FilterChip(
                                 selected = baseLayer == id,
-                                enabled = Edition.baseLayerEnabled(id),
+                                enabled = Edition.baseLayerEnabled(id, hasTiandituKey, hasJl1Key),
                                 onClick = {
                                     baseLayer = id
                                     saveLayerPrefs()
@@ -830,10 +865,10 @@ private fun MockLocationScreen() {
                         )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Edition.labelLayers.forEach { (id, label) ->
+                        Edition.labelLayers(hasTiandituKey).forEach { (id, label) ->
                             FilterChip(
                                 selected = labelEnabled && labelSource == id,
-                                enabled = Edition.labelLayerEnabled(id),
+                                enabled = Edition.labelLayerEnabled(id, hasTiandituKey),
                                 onClick = {
                                     labelSource = id
                                     labelEnabled = true
@@ -924,7 +959,40 @@ private fun MockLocationScreen() {
                         onKeyOverride1Change = { keyOverride1 = it },
                         keyOverride2 = keyOverride2,
                         onKeyOverride2Change = { keyOverride2 = it },
-                        onSaved = { applyMapConfig() }
+                        keyOverride3 = keyOverride3,
+                        onKeyOverride3Change = { keyOverride3 = it },
+                        keyOverride4 = keyOverride4,
+                        onKeyOverride4Change = { keyOverride4 = it },
+                        onSaved = {
+                            savedKeyOverride1 = keyOverride1.trim()
+                            savedKeyOverride2 = keyOverride2.trim()
+                            savedKeyOverride3 = keyOverride3.trim()
+                            savedKeyOverride4 = keyOverride4.trim()
+                            // If a key was cleared, its layer may no
+                            // longer exist: fall back instead of
+                            // leaving a key-less Tianditu/JL1 layer
+                            // selected.
+                            val nowTianditu = savedKeyOverride1.isNotBlank() ||
+                                savedKeyOverride2.isNotBlank() ||
+                                Edition.mapKey3.isNotBlank()
+                            val nowJl1 = (Edition.mapKey1.isNotBlank() ||
+                                savedKeyOverride3.isNotBlank()) &&
+                                (Edition.mapKey2.isNotBlank() ||
+                                    savedKeyOverride4.isNotBlank())
+                            if (Edition.baseLayers(nowTianditu, nowJl1)
+                                    .none { it.first == baseLayer }
+                            ) {
+                                baseLayer = Edition.fallbackBaseLayer
+                            }
+                            if (Edition.labelLayers(nowTianditu)
+                                    .none { it.first == labelSource }
+                            ) {
+                                labelSource =
+                                    Edition.labelLayers(nowTianditu).first().first
+                            }
+                            saveLayerPrefs()
+                            applyMapConfig()
+                        }
                     )
                     OutlinedButton(
                         onClick = {
