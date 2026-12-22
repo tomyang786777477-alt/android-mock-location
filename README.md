@@ -13,10 +13,9 @@
   地图数据 © OpenStreetMap contributors，底图 © CARTO）
 - **标注**：CARTO 标注（可开关叠加）
 - **地址搜索**：OpenStreetMap Nominatim + Photon（遵守其使用政策，带应用标识）
-- **下载**：仓库 [`releases/`](releases/) 目录中的
-  `android-mock-location-1.7-public.apk.b64`（APK 的 Base64 文本，
-  解码与 SHA256 校验方法见 [`releases/README.md`](releases/README.md)；
-  minify 构建、debug 签名，可直接安装）
+- **下载**：[GitHub Release v1.7-public](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public)
+  附件 `android-mock-location-1.7-public.apk`（minify 构建、debug 签名，
+  可直接安装；SHA256 见 Release 说明）
 - **使用方法**：安装后开启开发者选项（设置 → 关于手机 → 连点版本号 7 次），
   在开发者选项「选择模拟位置应用」中选本应用，授予定位权限，
   地图选点或搜索地址后点「开始模拟」，点「停止」恢复真实定位

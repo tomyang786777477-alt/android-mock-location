@@ -1,15 +1,10 @@
 # 公开版 APK 下载
 
-`android-mock-location-1.7-public.apk.b64` 是公开版 APK 的 Base64 文本
-（仓库工具不支持直接提交二进制文件，故以文本形式存放）。
-解码还原 APK：
+公开版 APK 已发布在 GitHub Release，请到
+[v1.7-public Release 页面](https://github.com/tomyang786777477-alt/android-mock-location/releases/tag/v1.7-public)
+下载附件 `android-mock-location-1.7-public.apk` 直接安装。
 
-```bash
-base64 -d android-mock-location-1.7-public.apk.b64 > android-mock-location-1.7-public.apk
-sha256sum -c android-mock-location-1.7-public.apk.sha256
-```
-
-- 版本：1.7-public（versionCode 8），minify 构建，debug 签名，可直接安装
+- 版本：1.7-public（versionCode 8），minify 构建，debug 签名
 - SHA256：`76c033579e831cf01b938ac26bb6bbdcfa3af3bae399566955cd21d8fc80fc36`
 - 内容：不含任何内置密钥；底图 OpenStreetMap / CARTO
   （© OpenStreetMap contributors © CARTO），标注 CARTO，
